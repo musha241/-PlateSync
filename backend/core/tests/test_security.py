@@ -119,6 +119,91 @@ class PasswordResetSecurityTests(TransactionTestCase):
         self.assertIn("token", response.json())
 
 
+class ChangePasswordTests(TransactionTestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="change-password-user",
+            password="OriginalPassword123!",
+        )
+        self.client = TestClient(api.app)
+        self.headers = {"Authorization": f"Bearer {api.token_for(self.user)}"}
+
+    def test_change_password_requires_authentication_and_correct_old_password(self):
+        payload = {
+            "old_password": "OriginalPassword123!",
+            "new_password": "NewStrongPassword456!",
+        }
+        response = self.client.post("/api/auth/change-password", json=payload)
+        self.assertEqual(response.status_code, 401)
+
+        payload["old_password"] = "IncorrectPassword123!"
+        response = self.client.post(
+            "/api/auth/change-password", headers=self.headers, json=payload
+        )
+        self.assertEqual(response.status_code, 400)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("OriginalPassword123!"))
+
+        payload["old_password"] = "OriginalPassword123!"
+        payload["new_password"] = "OriginalPassword123!"
+        response = self.client.post(
+            "/api/auth/change-password", headers=self.headers, json=payload
+        )
+        self.assertEqual(response.status_code, 400)
+
+        payload["new_password"] = "NewStrongPassword456!"
+        response = self.client.post(
+            "/api/auth/change-password", headers=self.headers, json=payload
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.check_password("NewStrongPassword456!"))
+        self.assertFalse(self.user.check_password("OriginalPassword123!"))
+
+
+class ChangeUsernameTests(TransactionTestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="username-owner",
+            password="OriginalPassword123!",
+        )
+        User.objects.create_user(
+            username="another-user",
+            password="AnotherPassword123!",
+        )
+        self.client = TestClient(api.app)
+        self.headers = {"Authorization": f"Bearer {api.token_for(self.user)}"}
+
+    def test_change_username_requires_password_and_rejects_duplicates(self):
+        response = self.client.post(
+            "/api/auth/change-username",
+            json={"current_password": "OriginalPassword123!", "username": "new-username"},
+        )
+        self.assertEqual(response.status_code, 401)
+
+        payload = {"current_password": "wrong-password", "username": "new-username"}
+        response = self.client.post(
+            "/api/auth/change-username", headers=self.headers, json=payload
+        )
+        self.assertEqual(response.status_code, 400)
+
+        payload["current_password"] = "OriginalPassword123!"
+        payload["username"] = "ANOTHER-USER"
+        response = self.client.post(
+            "/api/auth/change-username", headers=self.headers, json=payload
+        )
+        self.assertEqual(response.status_code, 409)
+
+        payload["username"] = "  new-username  "
+        response = self.client.post(
+            "/api/auth/change-username", headers=self.headers, json=payload
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["username"], "new-username")
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.username, "new-username")
+
+
 class DeactivatedManagerTests(TransactionTestCase):
     def setUp(self):
         self.client = TestClient(api.app)

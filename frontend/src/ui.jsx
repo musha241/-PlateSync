@@ -9,8 +9,8 @@ export const Stat = ({ label, value, tone, hint }) => (
 );
 export const Money = ({ v }) => <span className={"num " + (v < 0 ? "neg" : "")}>৳ {fmt(v)}</span>;
 export const Empty = ({ children }) => <p className="empty">{children}</p>;
-export const Copyright = () => (
-  <div className="copyright">
+export const Copyright = ({ className = "" }) => (
+  <div className={`copyright ${className}`}>
     <div>
       © {new Date().getFullYear()} PlateSync. Developed by MD ABU MUSHA RONY{" "}
       <a className="facebook-link" href="https://www.facebook.com/rony.swe2026" target="_blank" rel="noopener noreferrer" aria-label="Connect with MD Abu Musha Rony on Facebook">

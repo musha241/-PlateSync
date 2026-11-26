@@ -26,6 +26,9 @@ export default function Dashboard() {
       setErr(e.message);
     }
   };
+  const tomorrowLabel = new Date(`${d.tomorrow}T00:00:00`).toLocaleDateString(undefined, {
+    weekday: "long", year: "numeric", month: "long", day: "numeric",
+  });
   return (
     <>
       <h2>Dashboard <small>{new Date(ym.year, ym.month - 1).toLocaleDateString(undefined, { month: "long", year: "numeric" })}</small></h2>
@@ -47,7 +50,7 @@ export default function Dashboard() {
               </li>))}</ul>)}
         </section>
         <section className="panel">
-          <h3>Tomorrow's expected meals <span className="num">{d.plan.total}</span></h3>
+          <h3 className="plan-heading">Tomorrow's expected meals <small className="plan-date">{tomorrowLabel}</small><span className="num">{d.plan.total}</span></h3>
           {d.plan.total === 0 ? <Empty>No plan entered yet. Enter it after the last meal today.</Empty> : (
             <table><tbody>{d.plan.entries.filter((e) => e.count > 0).map((e) => <tr key={e.member_id}><td>{e.name}</td><td className="r num">{e.count}</td></tr>)}</tbody></table>)}
         </section>

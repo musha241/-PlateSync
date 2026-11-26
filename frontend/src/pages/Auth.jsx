@@ -47,7 +47,7 @@ export default function Auth({ onAuth }) {
           {mode === "login" && <><button type="button" className="link" onClick={() => setMode("signup")}>Create an account</button><button type="button" className="link" onClick={() => setMode("forgot")}>Forgot password?</button></>}
         </p>
         {mode === "signup" && <p className="hint">New accounts are read-only until an admin assigns them as a manager.</p>}
-        <Copyright />
+        <Copyright className="auth-copyright" />
       </form>
     </div>
   );

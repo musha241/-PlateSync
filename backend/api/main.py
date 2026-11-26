@@ -174,6 +174,16 @@ class Login(BaseModel):
     password: str
 
 
+class PasswordChange(BaseModel):
+    old_password: str = Field(min_length=1)
+    new_password: str = Field(min_length=6)
+
+
+class UsernameChange(BaseModel):
+    current_password: str = Field(min_length=1)
+    username: str = Field(min_length=3, max_length=60)
+
+
 class Forgot(BaseModel):
     email: str
 
@@ -226,6 +236,35 @@ def login(b: Login):
 @app.get("/api/auth/me")
 def me(user=Depends(current_user)):
     return me_payload(user)
+
+
+@app.post("/api/auth/change-password")
+def change_password(b: PasswordChange, user=Depends(current_user)):
+    if not user.check_password(b.old_password):
+        raise HTTPException(400, "Current password is incorrect.")
+    if user.check_password(b.new_password):
+        raise HTTPException(400, "The new password must be different from the current password.")
+    try:
+        validate_password(b.new_password, user)
+    except ValidationError as ex:
+        raise HTTPException(400, " ".join(ex.messages))
+    user.set_password(b.new_password)
+    user.save(update_fields=["password"])
+    return dict(detail="Password changed successfully.")
+
+
+@app.post("/api/auth/change-username")
+def change_username(b: UsernameChange, user=Depends(current_user)):
+    if not user.check_password(b.current_password):
+        raise HTTPException(400, "Current password is incorrect.")
+    username = b.username.strip()
+    if len(username) < 3:
+        raise HTTPException(400, "Username must be at least 3 characters.")
+    if User.objects.filter(username__iexact=username).exclude(pk=user.pk).exists():
+        raise HTTPException(409, "That username is already taken.")
+    user.username = username
+    user.save(update_fields=["username"])
+    return dict(username=username, detail="Username updated successfully.")
 
 
 @app.post("/api/auth/forgot")

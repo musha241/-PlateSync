@@ -37,6 +37,7 @@ Optional Django admin: `python manage.py createsuperuser` then `python manage.py
   can mark someone unavailable for a date to promote the next-lowest eligible member. A second
   scheduled shopper is optional.
 - Finalizing a month locks it for everyone except the admin (who can reopen it).
+- Signed-in users can change their own username or password from the sidebar after confirming their current password.
 - Removing a member deactivates them, so past reports keep their data.
 - Admins can reset all app data from any page; this deletes other accounts and all records, but preserves the admin who performs the reset.
 - Password reset: development mode returns a code on screen. Production sends the reset user ID and code by email; configure `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS`, and `DEFAULT_FROM_EMAIL`.

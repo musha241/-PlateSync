@@ -3,6 +3,8 @@ import { NavLink, Navigate, Route, Routes } from "react-router-dom";
 import { api } from "./api.js";
 import { Ctx } from "./ctx.js";
 import { Copyright } from "./ui.jsx";
+import ChangePasswordModal from "./ChangePasswordModal.jsx";
+import ChangeUsernameModal from "./ChangeUsernameModal.jsx";
 import Auth from "./pages/Auth.jsx";
 import Dashboard from "./pages/Dashboard.jsx";
 import Members from "./pages/Members.jsx";
@@ -24,6 +26,8 @@ export default function App() {
   const [ym, setYm] = useState({ year: now.getFullYear(), month: now.getMonth() + 1 });
   const [info, setInfo] = useState(null);
   const [resetting, setResetting] = useState(false);
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [usernameModalOpen, setUsernameModalOpen] = useState(false);
 
   useEffect(() => {
     if (!localStorage.getItem("token")) return setReady(true);
@@ -68,10 +72,13 @@ export default function App() {
           <h1 className="brand"><NavLink to="/" className="brand-link"><img className="brand-logo" src="/platesync-logo-on-dark.png" alt="PlateSync dashboard" /></NavLink></h1>
           <nav>{NAV.map(([to, label]) => <NavLink key={to} to={to} end={to === "/"}>{label}</NavLink>)}</nav>
           <div className="who">
-            <strong>{user.name}</strong>
-            <span>{user.is_admin ? "Admin" : user.can_manage_now ? "Manager this month" : "Member"}</span>
+            <strong className="who-name">{user.name}</strong>
+            <span className="who-handle">@{user.username}</span>
+            <span className="role-badge">{user.is_admin ? "Admin" : user.can_manage_now ? "Manager this month" : "Member"}</span>
             {user.is_admin && <button className="link danger" disabled={resetting} onClick={resetAppData}>Reset all app data</button>}
-            <button className="link" onClick={signOut}>Sign out</button>
+            <button className="link" onClick={() => setUsernameModalOpen(true)}>Change username</button>
+            <button className="link" onClick={() => setPasswordModalOpen(true)}>Change password</button>
+            <button className="link signout" onClick={signOut}>Sign out</button>
           </div>
         </aside>
         <main className="main">
@@ -99,9 +106,15 @@ export default function App() {
             <Route path="/reports" element={<Reports />} />
             <Route path="*" element={<Navigate to="/" />} />
           </Routes>
-          <Copyright />
+          <Copyright className="app-copyright" />
         </main>
       </div>
+      {passwordModalOpen && <ChangePasswordModal onClose={() => setPasswordModalOpen(false)} />}
+      {usernameModalOpen && <ChangeUsernameModal
+        currentUsername={user.username}
+        onClose={() => setUsernameModalOpen(false)}
+        onUpdated={(username) => setUser((current) => ({ ...current, username }))}
+      />}
     </Ctx.Provider>
   );
 }
