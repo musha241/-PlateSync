@@ -1,6 +1,6 @@
 # PlateSync – Hostel Meal and Household Management
 
-React + Vite (JS) frontend · Django (models, auth, migrations) · FastAPI (REST API) · SQLite locally / PostgreSQL for the hosted demo
+React + Vite (JS) frontend · Django (models, auth, migrations) · FastAPI (REST API) · SQLite for direct local runs / PostgreSQL for Docker and AWS
 
 ## Run
 
@@ -23,26 +23,45 @@ npm run dev                                            # http://localhost:5173
 ```
 Optional Django admin: `python manage.py createsuperuser` then `python manage.py runserver 8001` -> /admin
 
-## Free demo deployment (Vercel + Render)
+## Docker Compose (local API and PostgreSQL)
 
-This deployment is for demos only. Render's free web service sleeps after 15 minutes without traffic,
-and its free PostgreSQL database expires after 30 days (with no backups). Do not enter real member,
-account, or financial data. The local SQLite database is not copied to the hosted database.
+From the project root:
 
-1. Push the project, including `render.yaml` and `frontend/vercel.json`, to GitHub.
-2. In Render, create a Blueprint from that repository and select the free services. Set
-   `PLATESYNC_ADMIN_USERNAME` and `PLATESYNC_ADMIN_PASSWORD` when prompted; keep the password only
-   in Render's environment settings. The service runs migrations and creates the first admin on
-   startup. Its API URL is `https://platesync-demo-api-mdabumusharony7.onrender.com`.
-3. In Vercel, import the same repository and set the project root directory to `frontend`. Build
-   with `npm run build` and output `dist`. The Vercel rewrites send `/api/*` requests to Render and
-   route frontend paths to the React app. Use the Vercel-provided URL to sign in.
-4. If Render requires a different API service name, update the API URL in both `render.yaml` and
-   `frontend/vercel.json` before deploying.
+```
+cp .env.example .env
+# Replace the example local passwords and secret in .env.
+docker compose up --build
+```
 
-The free Render service also blocks standard SMTP ports, so forgot-password email is unavailable
-until an email provider is configured. The admin can still reset member passwords from the Members
-page.
+The API runs at `http://localhost:8000` and its docs at `/docs`. PostgreSQL data is stored in the
+`platesync-db` Docker volume; the database port is not exposed to the host. The initial admin is
+created from the `PLATESYNC_ADMIN_USERNAME` and `PLATESYNC_ADMIN_PASSWORD` values in `.env`.
+Run the frontend separately with `cd frontend && npm install && npm run dev`.
+
+## Vercel frontend + AWS Docker backend
+
+The backend image is built from `backend/Dockerfile`. The container applies database migrations,
+creates the initial admin if needed, and starts the FastAPI server. A typical AWS setup uses Amazon
+ECR for the image, ECS/Fargate to run it, and RDS PostgreSQL for persistent data.
+
+Configure these values in AWS task secrets/environment; never commit production secrets:
+
+- `DEBUG=false`
+- `DATABASE_URL` for the RDS PostgreSQL database
+- `PLATESYNC_SECRET_KEY` (at least 32 bytes)
+- `PLATESYNC_ADMIN_USERNAME` and `PLATESYNC_ADMIN_PASSWORD` for initial admin creation
+- `ALLOWED_HOSTS` for the API hostname
+- `CORS_ALLOWED_ORIGINS` for the exact Vercel site origin
+- `PORT=8000` (or the port configured for the container)
+
+Import the repository into Vercel with the project root set to `frontend`. Set
+`VITE_API_BASE_URL` to the public API URL ending in `/api` (for example,
+`https://api.example.com/api`) and build with `npm run build` to `dist`. Add the Vercel production
+domain to AWS `CORS_ALLOWED_ORIGINS`; add preview domains only if they should be allowed.
+
+AWS resources can incur charges. Review current AWS pricing before creating ECS, load-balancer, or
+RDS resources. Configure an email provider separately if users need forgot-password email; the
+admin can reset member passwords from the Members page.
 
 ## How it works
 - Create the initial admin with `python manage.py createsuperuser`. Public sign-ups are regular,
@@ -70,7 +89,7 @@ page.
 - Removing a member deactivates them, so past reports keep their data.
 - Admins can reset all app data from any page; this deletes other accounts and all records, but preserves the admin who performs the reset.
 - Password reset: development mode returns a code on screen. Production sends the reset user ID and code by email; configure `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS`, and `DEFAULT_FROM_EMAIL`.
-- Before deploying outside the demo blueprint: set `DEBUG = False`, a unique `PLATESYNC_SECRET_KEY`
+- Before deploying: set `DEBUG = False`, a unique `PLATESYNC_SECRET_KEY`
   of at least 32 bytes, a comma-separated `ALLOWED_HOSTS` list, and a PostgreSQL `DATABASE_URL`.
   Production mode refuses to start without a database URL. Existing deployments can continue using
   `RASHAM_SECRET_KEY` as the secret-key setting.

@@ -32,8 +32,25 @@ from core.models import (AccountProfile, DailyMenu, Deposit, ListItem, MealPlan,
 
 D = Decimal
 app = FastAPI(title="PlateSync API")
-app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
-                   allow_methods=["*"], allow_headers=["*"])
+local_debug_enabled = os.environ.get("DEBUG", "false").strip().lower() in {
+    "1", "true", "yes", "on",
+}
+default_cors_origins = (
+    "http://localhost:5173,http://127.0.0.1:5173" if local_debug_enabled else ""
+)
+cors_origins = [
+    origin.strip().rstrip("/")
+    for origin in os.environ.get("CORS_ALLOWED_ORIGINS", default_cors_origins).split(",")
+    if origin.strip()
+]
+if not cors_origins:
+    raise RuntimeError("Set CORS_ALLOWED_ORIGINS to the frontend origin before starting the API.")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=cors_origins,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 bearer = HTTPBearer(auto_error=False)
 
 
