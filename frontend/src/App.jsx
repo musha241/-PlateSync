@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { NavLink, Navigate, Route, Routes } from "react-router-dom";
 import { api } from "./api.js";
 import { Ctx } from "./ctx.js";
+import { Copyright } from "./ui.jsx";
 import Auth from "./pages/Auth.jsx";
 import Dashboard from "./pages/Dashboard.jsx";
 import Members from "./pages/Members.jsx";
@@ -98,6 +99,7 @@ export default function App() {
             <Route path="/reports" element={<Reports />} />
             <Route path="*" element={<Navigate to="/" />} />
           </Routes>
+          <Copyright />
         </main>
       </div>
     </Ctx.Provider>
