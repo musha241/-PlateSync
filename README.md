@@ -46,3 +46,4 @@ Optional Django admin: `python manage.py createsuperuser` then `python manage.py
 Meal rate = total market / total meals · Member cost = meals x rate · Member balance = deposits - cost ·
 Remaining fund = total deposits - total market (shown separately from member balances).
 # PlateSync-V-0.1.1
+# PlateSync-V-0.1.1

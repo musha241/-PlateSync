@@ -1,0 +1,93 @@
+from django.contrib.auth.models import User
+from django.db import models
+from django.utils import timezone
+
+
+class Member(models.Model):
+    user = models.OneToOneField(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="member")
+    name = models.CharField(max_length=100)
+    phone = models.CharField(max_length=30, blank=True)
+    is_active = models.BooleanField(default=True)  # removal = deactivate, history is kept
+    joined_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.name
+
+
+class Month(models.Model):
+    year = models.PositiveSmallIntegerField()
+    month = models.PositiveSmallIntegerField()
+    manager = models.ForeignKey(Member, null=True, blank=True, on_delete=models.SET_NULL, related_name="managed_months")
+    is_finalized = models.BooleanField(default=False)
+
+    class Meta:
+        unique_together = ("year", "month")
+        ordering = ["-year", "-month"]
+
+    def __str__(self):
+        return f"{self.year}-{self.month:02d}"
+
+
+class Deposit(models.Model):
+    member = models.ForeignKey(Member, on_delete=models.CASCADE, related_name="deposits")
+    amount = models.DecimalField(max_digits=12, decimal_places=2)  # negative = decrease
+    note = models.CharField(max_length=200, blank=True)
+    date = models.DateField(default=timezone.localdate)
+    created_at = models.DateTimeField(default=timezone.now)
+    created_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+
+class MealRecord(models.Model):
+    member = models.ForeignKey(Member, on_delete=models.CASCADE, related_name="meals")
+    date = models.DateField()
+    count = models.DecimalField(max_digits=5, decimal_places=1, default=0)
+
+    class Meta:
+        unique_together = ("member", "date")
+
+
+class MealPlan(models.Model):
+    member = models.ForeignKey(Member, on_delete=models.CASCADE, related_name="plans")
+    date = models.DateField()
+    count = models.DecimalField(max_digits=5, decimal_places=1, default=0)
+    breakfast = models.BooleanField(null=True, blank=True)
+    lunch = models.BooleanField(null=True, blank=True)
+    dinner = models.BooleanField(null=True, blank=True)
+
+    class Meta:
+        unique_together = ("member", "date")
+
+
+class Shopping(models.Model):
+    date = models.DateField()
+    shopper = models.ForeignKey(Member, null=True, blank=True, on_delete=models.SET_NULL)
+    second_shopper = models.ForeignKey(
+        Member, null=True, blank=True, on_delete=models.SET_NULL, related_name="second_shopping_trips")
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-date", "-id"]
+
+
+class ShoppingItem(models.Model):
+    shopping = models.ForeignKey(Shopping, on_delete=models.CASCADE, related_name="items")
+    name = models.CharField(max_length=120)
+    price = models.DecimalField(max_digits=12, decimal_places=2)
+
+
+class ShopSchedule(models.Model):
+    date = models.DateField(unique=True)
+    member = models.ForeignKey(Member, null=True, blank=True, on_delete=models.SET_NULL)
+    second_member = models.ForeignKey(
+        Member, null=True, blank=True, on_delete=models.SET_NULL, related_name="second_shop_schedules")
+    unavailable_members = models.ManyToManyField(Member, blank=True, related_name="unavailable_shop_schedules")
+
+
+class ListItem(models.Model):
+    date = models.DateField()  # the day the items are needed for
+    name = models.CharField(max_length=120)
+    quantity = models.CharField(max_length=40, blank=True)
+    done = models.BooleanField(default=False)
