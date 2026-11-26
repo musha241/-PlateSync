@@ -22,6 +22,7 @@ class ProductionSettingsTests(SimpleTestCase):
         env.pop("PLATESYNC_SECRET_KEY", None)
         env.pop("RASHAM_SECRET_KEY", None)
         env.pop("ALLOWED_HOSTS", None)
+        env.pop("DATABASE_URL", None)
         env.pop("DEBUG", None)
         env.update(updates)
         return subprocess.run(
@@ -52,13 +53,27 @@ class ProductionSettingsTests(SimpleTestCase):
         self.assertNotEqual(wildcard_hosts.returncode, 0)
         self.assertIn("specific hostnames", wildcard_hosts.stderr)
 
+        missing_database = self.run_settings_import(
+            DEBUG="false",
+            PLATESYNC_SECRET_KEY="s" * 32,
+            ALLOWED_HOSTS="api.example.test",
+        )
+        self.assertNotEqual(missing_database.returncode, 0)
+        self.assertIn("Set DATABASE_URL", missing_database.stderr)
+
         valid = self.run_settings_import(
-            DEBUG="false", PLATESYNC_SECRET_KEY="s" * 32, ALLOWED_HOSTS="api.example.test"
+            DEBUG="false",
+            PLATESYNC_SECRET_KEY="s" * 32,
+            ALLOWED_HOSTS="api.example.test",
+            DATABASE_URL="postgresql://test:test@localhost/platesync",
         )
         self.assertEqual(valid.returncode, 0, valid.stderr)
 
         legacy_secret = self.run_settings_import(
-            DEBUG="false", RASHAM_SECRET_KEY="l" * 32, ALLOWED_HOSTS="api.example.test"
+            DEBUG="false",
+            RASHAM_SECRET_KEY="l" * 32,
+            ALLOWED_HOSTS="api.example.test",
+            DATABASE_URL="postgresql://test:test@localhost/platesync",
         )
         self.assertEqual(legacy_secret.returncode, 0, legacy_secret.stderr)
 
