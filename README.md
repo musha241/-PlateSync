@@ -33,9 +33,10 @@ Optional Django admin: `python manage.py createsuperuser` then `python manage.py
   existing active accounts without usable credentials are provisioned automatically; initial and
   reset passwords are shown once to the admin or app manager.
 - Each active member can submit their own next-day breakfast, lunch, and dinner choices (one serving
-  per selected meal). Breakfast and lunch close at 12:00 AM at the start of the meal date; dinner
-  closes at 3:00 PM that date. Admins and the app manager can update any member's choices after
-  those deadlines. Existing aggregate plans remain unchanged until choices are explicitly recorded.
+  per selected meal). For a meal date, breakfast and lunch close at 12:00 AM at the start of the
+  previous calendar date; dinner closes at 3:00 PM on the meal date. Admins and the app manager can
+  update any member's choices after those deadlines. Existing aggregate plans remain unchanged until
+  choices are explicitly recorded.
 - Admins and the app manager can set the planned breakfast, lunch, and dinner dishes for each date
   under Next-day plan; the dashboard displays the menu for tomorrow and the upcoming three days,
   along with tomorrow's expected serving count for each meal.
