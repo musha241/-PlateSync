@@ -3,12 +3,27 @@ from django.db import models
 from django.utils import timezone
 
 
+class AccountProfile(models.Model):
+    user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="account_profile")
+    avatar_data = models.TextField(blank=True)
+
+
 class Member(models.Model):
     user = models.OneToOneField(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="member")
     name = models.CharField(max_length=100)
     phone = models.CharField(max_length=30, blank=True)
     is_active = models.BooleanField(default=True)  # removal = deactivate, history is kept
+    is_global_manager = models.BooleanField(default=False)
     joined_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("is_global_manager",),
+                condition=models.Q(is_global_manager=True),
+                name="one_global_manager",
+            ),
+        ]
 
     def __str__(self):
         return self.name
@@ -59,6 +74,13 @@ class MealPlan(models.Model):
 
     class Meta:
         unique_together = ("member", "date")
+
+
+class DailyMenu(models.Model):
+    date = models.DateField(unique=True)
+    breakfast = models.TextField(blank=True)
+    lunch = models.TextField(blank=True)
+    dinner = models.TextField(blank=True)
 
 
 class Shopping(models.Model):

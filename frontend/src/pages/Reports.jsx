@@ -6,26 +6,33 @@ import { Msg, Stat } from "../ui.jsx";
 export default function Reports() {
   const { ym, info, user, loadInfo } = useApp();
   const [s, setS] = useState(null);
-  const [members, setMembers] = useState([]);
-  const [mgr, setMgr] = useState("");
   const [msg, setMsg] = useState("");
   const load = () => api(`/summary?year=${ym.year}&month=${ym.month}`).then(setS).catch((e) => setMsg(e.message));
   useEffect(() => { load(); }, [ym]);
-  useEffect(() => { api("/members").then(setMembers); }, []);
-  useEffect(() => { setMgr(info?.manager_id || ""); }, [info]);
-  const act = (p) => async () => { try { await p(); setMsg(""); loadInfo(); } catch (x) { setMsg(x.message); } };
-  const assign = act(() => api(`/months/${ym.year}/${ym.month}/manager`, { method: "PUT", body: { member_id: Number(mgr) } }));
-  const lock = act(() => api(`/months/${ym.year}/${ym.month}/finalize`, { method: "PUT", body: { finalized: !info.is_finalized } }));
+  const lock = async () => {
+    try {
+      await api(`/months/${ym.year}/${ym.month}/finalize`, { method: "PUT", body: { finalized: !info.is_finalized } });
+      setMsg("");
+      loadInfo();
+    } catch (error) {
+      setMsg(error.message);
+    }
+  };
   if (!s) return <Msg text={msg} />;
   return (
     <>
-      <h2>Monthly report <small>{ym.year}-{String(ym.month).padStart(2, "0")}</small></h2>
+      <header className="print-report-header">
+        <img src="/platesync-logo.png" alt="PlateSync" />
+        <div>
+          <h1>Monthly report</h1>
+          <p>{ym.year}-{String(ym.month).padStart(2, "0")}</p>
+        </div>
+      </header>
+      <h2 className="report-title">Monthly report <small>{ym.year}-{String(ym.month).padStart(2, "0")}</small></h2>
       <Msg text={msg} />
       <section className="panel row">
-        {user.is_admin && <>
-          <label>Manager for this month<select value={mgr} onChange={(e) => setMgr(e.target.value)}><option value="">Choose…</option>{members.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
-          <button className="primary" disabled={!mgr || info?.is_finalized} onClick={assign}>Assign manager</button></>}
-        {info && (user.is_admin || (info.can_manage && !info.is_finalized)) && <button onClick={lock}>{info.is_finalized ? "Reopen month" : "Finalize month"}</button>}
+        <p className="hint">App manager: <strong>{info?.manager_name || "not assigned"}</strong>. The admin can change this on the Members page.</p>
+        {info && (user.is_admin || user.is_manager) && <button onClick={lock}>{info.is_finalized ? "Reopen month" : "Finalize month"}</button>}
         <button onClick={() => window.print()}>Print report</button>
       </section>
       <section className="stats">

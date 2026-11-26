@@ -24,20 +24,27 @@ npm run dev                                            # http://localhost:5173
 Optional Django admin: `python manage.py createsuperuser` then `python manage.py runserver 8001` -> /admin
 
 ## How it works
-- Create the initial admin with `python manage.py createsuperuser`. Public sign-ups are regular members and can edit records only after an admin assigns them as a manager for the relevant month.
-- Admin assigns each month's **manager**. Only the admin and that month's manager can add or remove
-  members, record deposits, meals, shopping, schedules and plans, or finalize the month's report.
-  All other signed-in users have view-only access.
+- Create the initial admin with `python manage.py createsuperuser`. Public sign-ups are regular,
+  view-only members until the admin designates an app manager.
+- The admin can designate or replace the global **app manager** from the Members page. The manager
+  can manage members, credentials, records, plans and reports across all months, including finalized
+  months. Only the admin can change the manager designation or reset all app data.
+- Adding a member automatically creates a unique login ID and random password. On the Members page,
+  existing active accounts without usable credentials are provisioned automatically; initial and
+  reset passwords are shown once to the admin or app manager.
 - Each active member can submit their own next-day breakfast, lunch, and dinner choices (one serving
   per selected meal). Breakfast and lunch close at 12:00 AM at the start of the meal date; dinner
-  closes at 3:00 PM that date. Admins and the assigned manager can update any member's choices after
+  closes at 3:00 PM that date. Admins and the app manager can update any member's choices after
   those deadlines. Existing aggregate plans remain unchanged until choices are explicitly recorded.
+- Admins and the app manager can set the planned breakfast, lunch, and dinner dishes for each date
+  under Next-day plan; the dashboard displays the menu for tomorrow and the upcoming three days,
+  along with tomorrow's expected serving count for each meal.
 - A shopping trip can record one or two shoppers. The primary suggestion is the eligible member with
   the lowest all-time shopping spend; a joint trip credits its full total to both shoppers. Managers
   can mark someone unavailable for a date to promote the next-lowest eligible member. A second
   scheduled shopper is optional.
-- Finalizing a month locks it for everyone except the admin (who can reopen it).
-- Signed-in users can change their own username or password from the sidebar after confirming their current password.
+- Finalizing a month locks it for regular members; the admin and app manager can reopen it.
+- Signed-in users can manage their display name, round profile picture, username, and password from the Profile page.
 - Removing a member deactivates them, so past reports keep their data.
 - Admins can reset all app data from any page; this deletes other accounts and all records, but preserves the admin who performs the reset.
 - Password reset: development mode returns a code on screen. Production sends the reset user ID and code by email; configure `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS`, and `DEFAULT_FROM_EMAIL`.

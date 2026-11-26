@@ -26,9 +26,13 @@ export default function Dashboard() {
       setErr(e.message);
     }
   };
-  const tomorrowLabel = new Date(`${d.tomorrow}T00:00:00`).toLocaleDateString(undefined, {
+  const dateLabel = (date) => new Date(`${date}T00:00:00`).toLocaleDateString(undefined, {
     weekday: "long", year: "numeric", month: "long", day: "numeric",
   });
+  const tomorrowLabel = dateLabel(d.tomorrow);
+  const mealLabels = [["breakfast", "Breakfast"], ["lunch", "Lunch"], ["dinner", "Dinner"]];
+  const tomorrowMenu = d.upcoming_menus[0];
+  const legacyMealsTomorrow = d.plan.legacy_total;
   return (
     <>
       <h2>Dashboard <small>{new Date(ym.year, ym.month - 1).toLocaleDateString(undefined, { month: "long", year: "numeric" })}</small></h2>
@@ -50,9 +54,35 @@ export default function Dashboard() {
               </li>))}</ul>)}
         </section>
         <section className="panel">
-          <h3 className="plan-heading">Tomorrow's expected meals <small className="plan-date">{tomorrowLabel}</small><span className="num">{d.plan.total}</span></h3>
-          {d.plan.total === 0 ? <Empty>No plan entered yet. Enter it after the last meal today.</Empty> : (
-            <table><tbody>{d.plan.entries.filter((e) => e.count > 0).map((e) => <tr key={e.member_id}><td>{e.name}</td><td className="r num">{e.count}</td></tr>)}</tbody></table>)}
+          <h3 className="plan-heading">Tomorrow's expected meals <small className="plan-date">{tomorrowLabel}</small></h3>
+          <div className="expected-meal-grid">
+            {mealLabels.map(([meal, title]) => (
+              <section key={meal} className={`expected-meal-card expected-meal-${meal}`}>
+                <div className="expected-meal-title">
+                  <strong>{title}</strong>
+                  <span>{d.plan.meal_counts[meal]} {d.plan.meal_counts[meal] === 1 ? "meal" : "meals"}</span>
+                </div>
+                <p>{tomorrowMenu[meal] || "No dishes planned yet."}</p>
+              </section>
+            ))}
+          </div>
+          {legacyMealsTomorrow > 0 && <p className="hint legacy-meal-hint">
+            {legacyMealsTomorrow} meal(s) from older plans have no breakfast/lunch/dinner breakdown.
+          </p>}
+        </section>
+        <section className="panel wide">
+          <h3>Upcoming 3 days' meal dishes</h3>
+          <div className="scroll">
+            <table className="upcoming-meals-table">
+              <thead><tr><th>Date</th>{mealLabels.map(([, title]) => <th key={title}>{title}</th>)}</tr></thead>
+              <tbody>{d.upcoming_menus.map((day) => (
+                <tr key={day.date}>
+                  <td>{dateLabel(day.date)}</td>
+                  {mealLabels.map(([meal]) => <td key={meal} className="menu-dish">{day[meal] || "—"}</td>)}
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
         </section>
         <section className="panel">
           <h3>Today</h3>

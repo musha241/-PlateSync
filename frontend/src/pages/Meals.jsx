@@ -24,7 +24,7 @@ export default function Meals() {
   return (
     <>
       <h2>Daily meals</h2>
-      {!canManage && <p className="hint">View-only. The admin or this month’s assigned manager can edit meal records.</p>}
+      {!canManage && <p className="hint">View-only. The admin or designated app manager can edit meal records.</p>}
       <section className="panel">
         <div className="row"><label>Date<input type="date" value={day} onChange={(e) => setDay(e.target.value)} /></label><p className="big">Total <span className="num">{total}</span> meals</p></div>
         <table><thead><tr><th>Member</th><th className="r">Meals</th></tr></thead>

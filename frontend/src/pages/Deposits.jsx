@@ -25,7 +25,7 @@ export default function Deposits() {
   return (
     <>
       <h2>Deposits</h2>
-      {!canManage && <p className="hint">View-only. The admin or this month’s assigned manager can record deposits.</p>}
+      {!canManage && <p className="hint">View-only. The admin or designated app manager can record deposits.</p>}
       {canManage && <form className="panel row" onSubmit={save}>
         <label>Member<select value={f.member_id} onChange={(e) => setF({ ...f, member_id: e.target.value })}>{members.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select></label>
         <label>Amount (৳)<input type="number" min="0.01" step="0.01" required value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} /></label>

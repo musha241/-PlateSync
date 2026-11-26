@@ -1,15 +1,19 @@
+import base64
+import datetime as dt
+import io
 import os
 import subprocess
 import sys
 from unittest.mock import patch
 
+from PIL import Image
 from django.contrib.auth.models import User
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from django.utils import timezone
 from fastapi.testclient import TestClient
 
 import api.main as api
-from core.models import Member, Month
+from core.models import AccountProfile, DailyMenu, MealPlan, Member, Month
 
 
 class ProductionSettingsTests(SimpleTestCase):
@@ -204,6 +208,434 @@ class ChangeUsernameTests(TransactionTestCase):
         self.assertEqual(self.user.username, "new-username")
 
 
+class ProfileNameTests(TransactionTestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="profile-owner",
+            password="OriginalPassword123!",
+        )
+        self.member = Member.objects.create(user=self.user, name="Old Name")
+        self.client = TestClient(api.app)
+        self.headers = {"Authorization": f"Bearer {api.token_for(self.user)}"}
+
+    def test_profile_name_change_works_with_and_without_member_profiles(self):
+        payload = {"name": "New Name"}
+        response = self.client.post("/api/auth/change-name", json=payload)
+        self.assertEqual(response.status_code, 401)
+
+        payload["name"] = "  New Name  "
+        response = self.client.post(
+            "/api/auth/change-name", headers=self.headers, json=payload
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["name"], "New Name")
+        self.member.refresh_from_db()
+        self.assertEqual(self.member.name, "New Name")
+
+        self.member.is_active = False
+        self.member.save(update_fields=["is_active"])
+        payload["name"] = "Inactive Profile Name"
+        response = self.client.post(
+            "/api/auth/change-name", headers=self.headers, json=payload
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["name"], "Inactive Profile Name")
+        self.member.refresh_from_db()
+        self.assertEqual(self.member.name, "New Name")
+
+        standalone_user = User.objects.create_user(
+            username="standalone-profile",
+            password="OriginalPassword123!",
+        )
+        standalone_headers = {
+            "Authorization": f"Bearer {api.token_for(standalone_user)}"
+        }
+        response = self.client.post(
+            "/api/auth/change-name",
+            headers=standalone_headers,
+            json={"name": "Admin Display"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["name"], "Admin Display")
+        standalone_user.refresh_from_db()
+        self.assertEqual(api.me_payload(standalone_user)["name"], "Admin Display")
+
+
+class ProfileAvatarTests(TransactionTestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="avatar-owner",
+            password="OriginalPassword123!",
+        )
+        self.client = TestClient(api.app)
+        self.headers = {"Authorization": f"Bearer {api.token_for(self.user)}"}
+
+    def test_avatar_upload_validation_and_removal(self):
+        output = io.BytesIO()
+        Image.new("RGB", (4, 4), color="red").save(output, format="PNG")
+        image_data = "data:image/png;base64," + base64.b64encode(output.getvalue()).decode()
+
+        response = self.client.post(
+            "/api/auth/change-avatar",
+            headers=self.headers,
+            json={"avatar_data": image_data},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()["avatar_url"].startswith("data:image/webp;base64,"))
+        profile = AccountProfile.objects.get(user=self.user)
+        self.assertEqual(profile.avatar_data, response.json()["avatar_url"])
+        self.assertEqual(api.me_payload(self.user)["avatar_url"], profile.avatar_data)
+        stored_avatar = profile.avatar_data
+
+        response = self.client.post(
+            "/api/auth/change-avatar",
+            headers=self.headers,
+            json={"avatar_data": "data:image/svg+xml;base64,PHN2Zy8+"},
+        )
+        self.assertEqual(response.status_code, 400)
+        profile.refresh_from_db()
+        self.assertEqual(profile.avatar_data, stored_avatar)
+
+        response = self.client.post(
+            "/api/auth/change-avatar",
+            headers=self.headers,
+            json={"avatar_data": None},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        profile.refresh_from_db()
+        self.assertEqual(profile.avatar_data, "")
+
+
+class DashboardMealMenuTests(TransactionTestCase):
+    def setUp(self):
+        self.admin = User.objects.create_superuser(
+            username="dashboard-admin",
+            password="AdminPassword123!",
+        )
+        self.admin_headers = {"Authorization": f"Bearer {api.token_for(self.admin)}"}
+        self.member_user = User.objects.create_user(
+            username="dashboard-member",
+            password="MemberPassword123!",
+        )
+        self.member = Member.objects.create(user=self.member_user, name="Meal Planner")
+        self.member_headers = {"Authorization": f"Bearer {api.token_for(self.member_user)}"}
+        self.client = TestClient(api.app)
+        self.tomorrow = timezone.localdate() + dt.timedelta(days=1)
+        MealPlan.objects.create(
+            member=self.member,
+            date=self.tomorrow,
+            breakfast=True,
+            lunch=True,
+            dinner=False,
+            count=2,
+        )
+
+    def test_assigned_manager_can_set_menu_and_dashboard_lists_three_days(self):
+        response = self.client.get(
+            f"/api/menu/{self.tomorrow.isoformat()}",
+            headers=self.member_headers,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(response.json()["can_edit"])
+
+        payload = {
+            "breakfast": "Oatmeal and banana",
+            "lunch": "Rice, lentil soup, and chicken curry",
+            "dinner": "Vegetable khichuri",
+        }
+        response = self.client.put(
+            f"/api/menu/{self.tomorrow.isoformat()}",
+            headers=self.member_headers,
+            json=payload,
+        )
+        self.assertEqual(response.status_code, 403)
+
+        self.member.is_global_manager = True
+        self.member.save(update_fields=["is_global_manager"])
+        response = self.client.put(
+            f"/api/menu/{self.tomorrow.isoformat()}",
+            headers=self.member_headers,
+            json=payload,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(response.json()["can_edit"])
+        self.assertEqual(DailyMenu.objects.get(date=self.tomorrow).lunch, payload["lunch"])
+
+        response = self.client.get("/api/dashboard", headers=self.admin_headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        upcoming = response.json()["upcoming_menus"]
+        self.assertEqual(len(upcoming), 3)
+        self.assertEqual(upcoming[0]["date"], self.tomorrow.isoformat())
+        self.assertEqual(upcoming[0]["breakfast"], payload["breakfast"])
+        self.assertEqual(upcoming[0]["lunch"], payload["lunch"])
+        self.assertEqual(upcoming[0]["dinner"], payload["dinner"])
+        self.assertEqual(upcoming[1]["lunch"], "")
+        self.assertEqual(response.json()["plan"]["meal_counts"], {
+            "breakfast": 1,
+            "lunch": 1,
+            "dinner": 0,
+        })
+
+    def test_member_plan_changes_update_dashboard_expected_meals(self):
+        before_cutoff = api.meal_cutoffs(self.tomorrow)["breakfast"] - dt.timedelta(seconds=1)
+        with patch("api.main.timezone.localtime", return_value=before_cutoff):
+            response = self.client.put(
+                f"/api/my-plan/{self.tomorrow.isoformat()}",
+                headers=self.member_headers,
+                json={"breakfast": False, "lunch": True, "dinner": True},
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+
+        response = self.client.get("/api/dashboard", headers=self.member_headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["plan"]["meal_counts"], {
+            "breakfast": 0,
+            "lunch": 1,
+            "dinner": 1,
+        })
+
+    def test_regular_member_cutoffs_are_previous_day_midnight_and_meal_day_3_pm(self):
+        timezone_instance = timezone.get_current_timezone()
+        breakfast_lunch_cutoff = timezone.make_aware(
+            dt.datetime.combine(self.tomorrow - dt.timedelta(days=1), dt.time.min),
+            timezone_instance,
+        )
+        before_cutoff = breakfast_lunch_cutoff - dt.timedelta(seconds=1)
+
+        with patch("api.main.timezone.localtime", return_value=before_cutoff):
+            response = self.client.put(
+                f"/api/my-plan/{self.tomorrow.isoformat()}",
+                headers=self.member_headers,
+                json={"breakfast": False, "lunch": False, "dinner": False},
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+
+        with patch("api.main.timezone.localtime", return_value=breakfast_lunch_cutoff):
+            response = self.client.get(
+                f"/api/my-plan/{self.tomorrow.isoformat()}",
+                headers=self.member_headers,
+            )
+            self.assertEqual(response.json()["editable"], {
+                "breakfast": False,
+                "lunch": False,
+                "dinner": True,
+            })
+            response = self.client.put(
+                f"/api/my-plan/{self.tomorrow.isoformat()}",
+                headers=self.member_headers,
+                json={"breakfast": True, "lunch": False, "dinner": False},
+            )
+            self.assertEqual(response.status_code, 403)
+            response = self.client.put(
+                f"/api/my-plan/{self.tomorrow.isoformat()}",
+                headers=self.member_headers,
+                json={"breakfast": False, "lunch": False, "dinner": True},
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+
+        dinner_cutoff = timezone.make_aware(
+            dt.datetime.combine(self.tomorrow, dt.time(15)),
+            timezone_instance,
+        )
+        with patch("api.main.timezone.localtime", return_value=dinner_cutoff):
+            response = self.client.get(
+                f"/api/my-plan/{self.tomorrow.isoformat()}",
+                headers=self.member_headers,
+            )
+            self.assertEqual(response.json()["editable"], {
+                "breakfast": False,
+                "lunch": False,
+                "dinner": False,
+            })
+            response = self.client.put(
+                f"/api/my-plan/{self.tomorrow.isoformat()}",
+                headers=self.member_headers,
+                json={"breakfast": False, "lunch": False, "dinner": False},
+            )
+        self.assertEqual(response.status_code, 403)
+
+    def test_admin_and_manager_can_edit_after_all_meal_cutoffs(self):
+        self.member.is_global_manager = True
+        self.member.save(update_fields=["is_global_manager"])
+        other_member = Member.objects.create(name="Other Meal Planner")
+        late = timezone.make_aware(
+            dt.datetime.combine(self.tomorrow, dt.time(15)) + dt.timedelta(seconds=1),
+            timezone.get_current_timezone(),
+        )
+
+        with patch("api.main.timezone.localtime", return_value=late):
+            response = self.client.put(
+                f"/api/my-plan/{self.tomorrow.isoformat()}",
+                headers=self.member_headers,
+                json={"breakfast": True, "lunch": True, "dinner": True},
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+
+            response = self.client.put(
+                f"/api/plan/{self.tomorrow.isoformat()}",
+                headers=self.member_headers,
+                json={"entries": [{
+                    "member_id": other_member.id,
+                    "breakfast": True,
+                    "lunch": True,
+                    "dinner": True,
+                }]},
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+
+            response = self.client.put(
+                f"/api/plan/{self.tomorrow.isoformat()}",
+                headers=self.admin_headers,
+                json={"entries": [{
+                    "member_id": self.member.id,
+                    "breakfast": False,
+                    "lunch": False,
+                    "dinner": False,
+                }]},
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+
+
+class GeneratedCredentialsTests(TransactionTestCase):
+    def setUp(self):
+        self.admin = User.objects.create_superuser(
+            username="credential-admin",
+            password="AdminPassword123!",
+        )
+        self.headers = {"Authorization": f"Bearer {api.token_for(self.admin)}"}
+        self.client = TestClient(api.app)
+
+    def test_new_member_gets_login_and_admin_can_reset_password(self):
+        response = self.client.post(
+            "/api/members",
+            headers=self.headers,
+            json={"name": "New Member", "phone": ""},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        credentials = response.json()["credentials"]
+        account = User.objects.get(username=credentials["login_id"])
+        self.assertTrue(account.check_password(credentials["password"]))
+        self.assertEqual(account.member.name, "New Member")
+
+        response = self.client.post(
+            "/api/auth/login",
+            json={"username": credentials["login_id"], "password": credentials["password"]},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
+        response = self.client.post(
+            f"/api/members/{account.member.id}/reset-password",
+            headers=self.headers,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        reset = response.json()["credentials"]
+        account.refresh_from_db()
+        self.assertTrue(account.check_password(reset["password"]))
+        self.assertNotEqual(credentials["password"], reset["password"])
+
+    def test_existing_members_and_unusable_passwords_are_provisioned_once(self):
+        member_without_account = Member.objects.create(name="Legacy Member")
+        unusable_user = User.objects.create_user(
+            username="legacy-user",
+            password=None,
+        )
+        Member.objects.create(user=unusable_user, name="Legacy User")
+
+        response = self.client.post("/api/admin/provision-missing", headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        credentials = response.json()["credentials"]
+        self.assertEqual(len(credentials), 2)
+        self.assertEqual(len({entry["login_id"].casefold() for entry in credentials}), 2)
+
+        member_without_account.refresh_from_db()
+        self.assertIsNotNone(member_without_account.user_id)
+        unusable_user.refresh_from_db()
+        self.assertTrue(unusable_user.has_usable_password())
+        self.assertTrue(any(entry["login_id"] == unusable_user.username for entry in credentials))
+
+        response = self.client.post("/api/admin/provision-missing", headers=self.headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["credentials"], [])
+
+
+class GlobalManagerPermissionTests(TransactionTestCase):
+    def setUp(self):
+        self.client = TestClient(api.app)
+        self.admin = User.objects.create_superuser(
+            username="global-admin",
+            password="AdminPassword123!",
+        )
+        self.manager_user = User.objects.create_user(
+            username="global-manager",
+            password="ManagerPassword123!",
+        )
+        self.manager = Member.objects.create(
+            user=self.manager_user,
+            name="Global Manager",
+            is_global_manager=True,
+        )
+        self.regular_user = User.objects.create_user(
+            username="regular-member",
+            password="MemberPassword123!",
+        )
+        self.admin_headers = {"Authorization": f"Bearer {api.token_for(self.admin)}"}
+        self.manager_headers = {"Authorization": f"Bearer {api.token_for(self.manager_user)}"}
+        self.regular_headers = {"Authorization": f"Bearer {api.token_for(self.regular_user)}"}
+
+    def test_manager_has_global_data_access_but_not_reset_or_manager_assignment(self):
+        today = timezone.localdate()
+        Month.objects.create(year=today.year, month=today.month, is_finalized=True)
+
+        response = self.client.post(
+            "/api/members",
+            headers=self.manager_headers,
+            json={"name": "Manager Added Member", "phone": ""},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        manager_added_member_id = response.json()["id"]
+        response = self.client.post(
+            f"/api/members/{manager_added_member_id}/reset-password",
+            headers=self.manager_headers,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
+        response = self.client.post(
+            "/api/admin/reset",
+            headers=self.manager_headers,
+        )
+        self.assertEqual(response.status_code, 403)
+
+        response = self.client.put(
+            "/api/admin/manager",
+            headers=self.manager_headers,
+            json={"member_id": None},
+        )
+        self.assertEqual(response.status_code, 403)
+
+        response = self.client.post(
+            "/api/members",
+            headers=self.regular_headers,
+            json={"name": "Unauthorized Member", "phone": ""},
+        )
+        self.assertEqual(response.status_code, 403)
+
+        replacement_user = User.objects.create_user(
+            username="replacement-manager",
+            password="ReplacementPassword123!",
+        )
+        replacement = Member.objects.create(user=replacement_user, name="Replacement")
+        response = self.client.put(
+            "/api/admin/manager",
+            headers=self.admin_headers,
+            json={"member_id": replacement.id},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.manager.refresh_from_db()
+        replacement.refresh_from_db()
+        self.assertFalse(self.manager.is_global_manager)
+        self.assertTrue(replacement.is_global_manager)
+
+
 class DeactivatedManagerTests(TransactionTestCase):
     def setUp(self):
         self.client = TestClient(api.app)
@@ -214,6 +646,7 @@ class DeactivatedManagerTests(TransactionTestCase):
         self.manager_member = Member.objects.create(
             user=self.manager_user,
             name="Inactive Manager",
+            is_global_manager=True,
         )
         self.admin = User.objects.create_superuser(
             username="security-admin",

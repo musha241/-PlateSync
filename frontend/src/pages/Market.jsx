@@ -57,7 +57,7 @@ export default function Market() {
   return (
     <>
       <h2>Market &amp; shopping schedule</h2>
-      {!canManage && <p className="hint">View-only. The admin or this month’s assigned manager can update shopping and schedules.</p>}
+      {!canManage && <p className="hint">View-only. The admin or designated app manager can update shopping and schedules.</p>}
       <Msg {...msg} />
       <div className="cols">
         {canManage && <form className="panel wide-2" onSubmit={save}>

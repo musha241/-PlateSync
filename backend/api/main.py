@@ -1,7 +1,9 @@
 """PlateSync API - FastAPI on top of the Django ORM (models, auth, admin, migrations)."""
-import os, sys, calendar, datetime as dt
+import base64, binascii, io, os, re, secrets, sys, calendar, datetime as dt
 from decimal import Decimal
 from pathlib import Path
+
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
@@ -25,8 +27,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
-from core.models import (Deposit, ListItem, MealPlan, MealRecord, Member, Month, Shopping,
-                         ShoppingItem, ShopSchedule)
+from core.models import (AccountProfile, DailyMenu, Deposit, ListItem, MealPlan, MealRecord, Member,
+                         Month, Shopping, ShoppingItem, ShopSchedule)
 
 D = Decimal
 app = FastAPI(title="PlateSync API")
@@ -65,29 +67,37 @@ def current_user(cred: HTTPAuthorizationCredentials = Depends(bearer)):
     return user
 
 
-def manager_of(m: Month, user):
-    return bool(m.manager_id and m.manager.is_active and m.manager.user_id == user.id)
+def is_global_manager(user):
+    return Member.objects.filter(
+        user_id=user.id,
+        is_global_manager=True,
+        is_active=True,
+    ).exists()
+
+
+def require_admin_or_manager(user):
+    if not (user.is_superuser or is_global_manager(user)):
+        raise HTTPException(403, "Only the admin or designated manager can do this.")
 
 
 def require_manage(user, day: dt.date):
-    """Admin or the month's assigned manager; finalized months are locked except for admin."""
-    m = get_month(day.year, day.month)
-    if not (user.is_superuser or manager_of(m, user)):
-        raise HTTPException(403, "Only the admin or this month's manager can do this.")
-    if m.is_finalized and not user.is_superuser:
-        raise HTTPException(403, "This month is finalized and can no longer be changed.")
+    """The admin and designated manager can edit application data in any month."""
+    get_month(day.year, day.month)
+    require_admin_or_manager(user)
 
 
 def require_unlocked(user, day: dt.date):
     month = get_month(day.year, day.month)
-    if month.is_finalized and not user.is_superuser:
+    if month.is_finalized and not (user.is_superuser or is_global_manager(user)):
         raise HTTPException(403, "This month is finalized and can no longer be changed.")
 
 
 def month_info(m: Month, user):
+    manager = Member.objects.filter(is_global_manager=True, is_active=True).first()
     return dict(year=m.year, month=m.month, is_finalized=m.is_finalized,
-                manager_id=m.manager_id, manager_name=m.manager.name if m.manager_id else None,
-                can_manage=user.is_superuser or manager_of(m, user))
+                manager_id=manager.id if manager else None,
+                manager_name=manager.name if manager else None,
+                can_manage=user.is_superuser or is_global_manager(user))
 
 
 def day_entries(Model, d):
@@ -184,6 +194,14 @@ class UsernameChange(BaseModel):
     username: str = Field(min_length=3, max_length=60)
 
 
+class ProfileNameChange(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class AvatarChange(BaseModel):
+    avatar_data: str | None = Field(..., max_length=3_000_100)
+
+
 class Forgot(BaseModel):
     email: str
 
@@ -201,15 +219,21 @@ def token_for(user):
 
 def me_payload(user):
     mem = Member.objects.filter(user=user).first()
-    today = timezone.localdate()
-    m = get_month(today.year, today.month)
+    profile, _ = AccountProfile.objects.get_or_create(user=user)
+    is_manager = is_global_manager(user)
     return dict(id=user.id, username=user.username, email=user.email, is_admin=user.is_superuser,
-                member_id=mem.id if mem else None, name=mem.name if mem else user.username,
-                can_manage_now=user.is_superuser or manager_of(m, user))
+                member_id=mem.id if mem else None,
+                name=user.first_name.strip() or (mem.name if mem else user.username),
+                avatar_url=profile.avatar_data or None,
+                is_manager=is_manager,
+                can_manage_now=user.is_superuser or is_manager)
 
 
 @app.post("/api/auth/signup")
 def signup(b: SignUp):
+    name = b.name.strip()
+    if not name:
+        raise HTTPException(400, "Display name cannot be empty.")
     if User.objects.filter(username__iexact=b.username).exists():
         raise HTTPException(400, "That username is taken.")
     if User.objects.filter(email__iexact=b.email).exists():
@@ -220,7 +244,9 @@ def signup(b: SignUp):
         raise HTTPException(400, " ".join(ex.messages))
     with transaction.atomic():
         user = User.objects.create_user(b.username, b.email, b.password)
-        Member.objects.create(user=user, name=b.name)
+        user.first_name = name
+        user.save(update_fields=["first_name"])
+        Member.objects.create(user=user, name=name)
     return dict(token=token_for(user), user=me_payload(user))
 
 
@@ -265,6 +291,61 @@ def change_username(b: UsernameChange, user=Depends(current_user)):
     user.username = username
     user.save(update_fields=["username"])
     return dict(username=username, detail="Username updated successfully.")
+
+
+@app.post("/api/auth/change-name")
+def change_profile_name(b: ProfileNameChange, user=Depends(current_user)):
+    name = b.name.strip()
+    if not name:
+        raise HTTPException(400, "Profile name cannot be empty.")
+    user.first_name = name
+    user.save(update_fields=["first_name"])
+    member = Member.objects.filter(user=user, is_active=True).first()
+    if member:
+        member.name = name
+        member.save(update_fields=["name"])
+    return dict(name=name, detail="Profile name updated successfully.")
+
+
+@app.post("/api/auth/change-avatar")
+def change_avatar(b: AvatarChange, user=Depends(current_user)):
+    profile, _ = AccountProfile.objects.get_or_create(user=user)
+    if b.avatar_data is None:
+        profile.avatar_data = ""
+        profile.save(update_fields=["avatar_data"])
+        return dict(avatar_url=None, detail="Profile picture removed.")
+
+    match = re.fullmatch(r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)", b.avatar_data)
+    if not match:
+        raise HTTPException(400, "Choose a PNG, JPEG, or WebP image.")
+    image_type, encoded = match.groups()
+    if len(encoded) > 3_000_000:
+        raise HTTPException(413, "Profile pictures must be 2 MB or smaller.")
+    try:
+        image_bytes = base64.b64decode(encoded, validate=True)
+    except binascii.Error:
+        raise HTTPException(400, "The selected image is invalid.")
+    if len(image_bytes) > 2 * 1024 * 1024:
+        raise HTTPException(413, "Profile pictures must be 2 MB or smaller.")
+
+    expected_format = {"png": "PNG", "jpeg": "JPEG", "webp": "WEBP"}[image_type]
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            if image.format != expected_format or image.width * image.height > 16_000_000:
+                raise HTTPException(400, "The selected image is invalid or too large.")
+            image.verify()
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            image = ImageOps.exif_transpose(image)
+            image.thumbnail((512, 512))
+            image = image.convert("RGBA" if "A" in image.getbands() else "RGB")
+            output = io.BytesIO()
+            image.save(output, format="WEBP", quality=82, method=0)
+    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
+        raise HTTPException(400, "The selected image is invalid.")
+
+    profile.avatar_data = "data:image/webp;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+    profile.save(update_fields=["avatar_data"])
+    return dict(avatar_url=profile.avatar_data, detail="Profile picture updated.")
 
 
 @app.post("/api/auth/forgot")
@@ -329,18 +410,124 @@ class MemberIn(BaseModel):
     phone: str = ""
 
 
+def new_login_id(prefix, exclude_user_id=None):
+    base = prefix
+    suffix = 1
+    while True:
+        candidate = base if suffix == 1 else f"{base}-{suffix}"
+        matches = User.objects.filter(username__iexact=candidate)
+        if exclude_user_id is not None:
+            matches = matches.exclude(pk=exclude_user_id)
+        if not matches.exists():
+            return candidate
+        suffix += 1
+
+
+def new_password():
+    return secrets.token_urlsafe(18)
+
+
+def credential_result(user, password, member=None):
+    return dict(
+        member_id=member.id if member else None,
+        name=member.name if member else user.get_full_name() or user.username,
+        login_id=user.username,
+        password=password,
+    )
+
+
+def ensure_user_credentials(user, member=None):
+    username = (user.username or "").strip()
+    duplicate = User.objects.filter(username__iexact=username).exclude(pk=user.pk).exists() if username else False
+    username_changed = not username or duplicate
+    if username_changed:
+        user.username = new_login_id(f"PS-U{user.pk:06d}", user.pk)
+
+    password = None
+    if username_changed or not user.password or not user.has_usable_password():
+        password = new_password()
+        user.set_password(password)
+        user.save(update_fields=["username", "password"])
+    return credential_result(user, password, member) if password else None
+
+
+def ensure_member_credentials(member):
+    if not member.user_id:
+        password = new_password()
+        username = new_login_id(f"PS-M{member.id:06d}")
+        account = User.objects.create_user(
+            username=username,
+            password=password,
+            first_name=member.name,
+        )
+        member.user = account
+        member.save(update_fields=["user"])
+        return credential_result(account, password, member)
+    if not member.user.is_active:
+        return None
+    return ensure_user_credentials(member.user, member)
+
+
 @app.get("/api/members")
 def members(all: bool = False, user=Depends(current_user)):
     qs = Member.objects.all() if all else Member.objects.filter(is_active=True)
-    return [dict(id=m.id, name=m.name, phone=m.phone, is_active=m.is_active, has_account=bool(m.user_id),
-                 joined=m.joined_at.date().isoformat()) for m in qs.order_by("name")]
+    return [dict(
+        id=m.id,
+        name=m.name,
+        phone=m.phone,
+        is_active=m.is_active,
+        has_account=bool(m.user_id),
+        login_id=m.user.username if m.user_id else None,
+        account_active=m.user.is_active if m.user_id else False,
+        is_global_manager=m.is_global_manager,
+        joined=m.joined_at.date().isoformat(),
+    ) for m in qs.select_related("user").order_by("name")]
+
+
+@app.post("/api/admin/provision-missing")
+def provision_missing_credentials(user=Depends(current_user)):
+    require_admin_or_manager(user)
+    credentials = []
+    with transaction.atomic():
+        for member in Member.objects.filter(is_active=True).select_related("user").order_by("id"):
+            result = ensure_member_credentials(member)
+            if result:
+                credentials.append(result)
+        for account in User.objects.filter(is_active=True).order_by("id"):
+            result = ensure_user_credentials(account)
+            if result:
+                credentials.append(result)
+    return dict(credentials=credentials)
 
 
 @app.post("/api/members")
 def add_member(b: MemberIn, user=Depends(current_user)):
     require_manage(user, timezone.localdate())
-    m = Member.objects.create(name=b.name.strip(), phone=b.phone.strip())
-    return dict(id=m.id, name=m.name)
+    name = b.name.strip()
+    if not name:
+        raise HTTPException(400, "Member name cannot be empty.")
+    with transaction.atomic():
+        member = Member.objects.create(name=name, phone=b.phone.strip())
+        credentials = ensure_member_credentials(member)
+    return dict(id=member.id, name=member.name, credentials=credentials)
+
+
+@app.post("/api/members/{mid}/reset-password")
+def reset_member_password(mid: int, user=Depends(current_user)):
+    require_admin_or_manager(user)
+    member = Member.objects.filter(id=mid, is_active=True).select_related("user").first()
+    if not member:
+        raise HTTPException(404, "Active member not found.")
+    if member.user_id and not member.user.is_active:
+        raise HTTPException(400, "This account is disabled and cannot sign in.")
+    with transaction.atomic():
+        credentials = ensure_member_credentials(member)
+        if credentials is None:
+            password = new_password()
+            member.user.set_password(password)
+            member.user.save(update_fields=["password"])
+            credentials = credential_result(member.user, password, member)
+    return dict(credentials=credentials)
 
 
 @app.delete("/api/members/{mid}")
@@ -351,7 +538,8 @@ def remove_member(mid: int, user=Depends(current_user)):
         raise HTTPException(404, "Member not found.")
     with transaction.atomic():
         m.is_active = False
-        m.save(update_fields=["is_active"])
+        m.is_global_manager = False
+        m.save(update_fields=["is_active", "is_global_manager"])
         Month.objects.filter(manager=m).update(manager=None)
     return dict(detail="removed")
 
@@ -370,21 +558,37 @@ def one_month(y: int, m: int, user=Depends(current_user)):
 
 
 class ManagerIn(BaseModel):
-    member_id: int
+    member_id: int | None
 
 
-@app.put("/api/months/{y}/{m}/manager")
-def set_manager(y: int, m: int, b: ManagerIn, user=Depends(current_user)):
+@app.get("/api/admin/manager")
+def get_global_manager(user=Depends(current_user)):
+    manager = Member.objects.filter(is_global_manager=True, is_active=True).first()
+    return dict(member_id=manager.id if manager else None,
+                member_name=manager.name if manager else None)
+
+
+@app.put("/api/admin/manager")
+def set_global_manager(b: ManagerIn, user=Depends(current_user)):
     if not user.is_superuser:
-        raise HTTPException(403, "Only the admin can assign a manager.")
-    mo = get_month(y, m)
-    if mo.is_finalized:
-        raise HTTPException(403, "This month is finalized.")
-    mo.manager = Member.objects.filter(id=b.member_id, is_active=True).first()
-    if not mo.manager:
-        raise HTTPException(404, "Member not found.")
-    mo.save()
-    return month_info(mo, user)
+        raise HTTPException(403, "Only the admin can change the designated manager.")
+    with transaction.atomic():
+        manager = None
+        if b.member_id is not None:
+            manager = Member.objects.filter(
+                id=b.member_id,
+                is_active=True,
+                user__isnull=False,
+                user__is_active=True,
+            ).first()
+            if not manager:
+                raise HTTPException(404, "An active member login is required to be manager.")
+        Member.objects.filter(is_global_manager=True).update(is_global_manager=False)
+        if manager:
+            manager.is_global_manager = True
+            manager.save(update_fields=["is_global_manager"])
+    return dict(member_id=manager.id if manager else None,
+                member_name=manager.name if manager else None)
 
 
 class FinalizeIn(BaseModel):
@@ -394,10 +598,7 @@ class FinalizeIn(BaseModel):
 @app.put("/api/months/{y}/{m}/finalize")
 def finalize(y: int, m: int, b: FinalizeIn, user=Depends(current_user)):
     mo = get_month(y, m)
-    if b.finalized and not (user.is_superuser or manager_of(mo, user)):
-        raise HTTPException(403, "Only the admin or this month's manager can finalize.")
-    if not b.finalized and not user.is_superuser:
-        raise HTTPException(403, "Only the admin can reopen a finalized month.")
+    require_admin_or_manager(user)
     mo.is_finalized = b.finalized
     mo.save()
     return month_info(mo, user)
@@ -465,6 +666,12 @@ class MealChoices(BaseModel):
     dinner: bool
 
 
+class DailyMenuInput(BaseModel):
+    breakfast: str = Field(default="", max_length=500)
+    lunch: str = Field(default="", max_length=500)
+    dinner: str = Field(default="", max_length=500)
+
+
 @app.get("/api/meals/{day}")
 def meals_for_day(day: dt.date, user=Depends(current_user)):
     rows = day_entries(MealRecord, day)
@@ -512,7 +719,41 @@ def plan_for_day(day: dt.date, user=Depends(current_user)):
         count = f(plan.count) if legacy else sum(choices.values())
         rows.append(dict(member_id=member.id, name=member.name, **choices, count=count,
                          legacy_count=f(plan.count) if legacy else 0))
-    return dict(date=day.isoformat(), entries=rows, total=sum(r["count"] for r in rows))
+    meal_counts = {
+        meal: sum(bool(row[meal]) for row in rows)
+        for meal in ("breakfast", "lunch", "dinner")
+    }
+    return dict(date=day.isoformat(), entries=rows, total=sum(r["count"] for r in rows),
+                meal_counts=meal_counts,
+                legacy_total=sum(row["legacy_count"] for row in rows))
+
+
+def daily_menu_payload(day, user):
+    menu = DailyMenu.objects.filter(date=day).first()
+    can_edit = user.is_superuser or is_global_manager(user)
+    return dict(
+        date=day.isoformat(),
+        breakfast=menu.breakfast if menu else "",
+        lunch=menu.lunch if menu else "",
+        dinner=menu.dinner if menu else "",
+        can_edit=can_edit,
+    )
+
+
+@app.get("/api/menu/{day}")
+def menu_for_day(day: dt.date, user=Depends(current_user)):
+    return daily_menu_payload(day, user)
+
+
+@app.put("/api/menu/{day}")
+def save_menu(day: dt.date, b: DailyMenuInput, user=Depends(current_user)):
+    require_manage(user, day)
+    values = {meal: getattr(b, meal).strip() for meal in ("breakfast", "lunch", "dinner")}
+    if any(values.values()):
+        DailyMenu.objects.update_or_create(date=day, defaults=values)
+    else:
+        DailyMenu.objects.filter(date=day).delete()
+    return daily_menu_payload(day, user)
 
 
 @app.put("/api/plan/{day}")
@@ -524,7 +765,8 @@ def save_plan(day: dt.date, b: PlanEntries, user=Depends(current_user)):
 
 def meal_cutoffs(day):
     tz = timezone.get_current_timezone()
-    breakfast_lunch = timezone.make_aware(dt.datetime.combine(day, dt.time.min), tz)
+    breakfast_lunch = timezone.make_aware(
+        dt.datetime.combine(day - dt.timedelta(days=1), dt.time.min), tz)
     dinner = timezone.make_aware(dt.datetime.combine(day, dt.time(15)), tz)
     return {
         "breakfast": breakfast_lunch,
@@ -538,7 +780,8 @@ def my_plan_payload(day, member, user):
     cutoffs = meal_cutoffs(day)
     now = timezone.localtime()
     month = Month.objects.filter(year=day.year, month=day.month).first()
-    month_open = not month or not month.is_finalized or user.is_superuser
+    manager_override = user.is_superuser or is_global_manager(user)
+    month_open = not month or not month.is_finalized or manager_override
     choices = {
         meal: bool(getattr(plan, meal)) if plan and getattr(plan, meal) is not None else False
         for meal in ("breakfast", "lunch", "dinner")
@@ -547,7 +790,10 @@ def my_plan_payload(day, member, user):
         date=day.isoformat(),
         member_id=member.id,
         **choices,
-        editable={meal: month_open and now < cutoff for meal, cutoff in cutoffs.items()},
+        editable={
+            meal: month_open and (now < cutoff or manager_override)
+            for meal, cutoff in cutoffs.items()
+        },
         deadlines={meal: cutoff.isoformat() for meal, cutoff in cutoffs.items()},
         legacy_count=f(plan.count) if plan and all(
             getattr(plan, meal) is None for meal in ("breakfast", "lunch", "dinner")) else 0,
@@ -578,8 +824,10 @@ def save_my_plan(day: dt.date, b: MealChoices, user=Depends(current_user)):
     requested = b.model_dump()
     now = timezone.localtime()
     cutoffs = meal_cutoffs(day)
-    locked_changes = [meal for meal, cutoff in cutoffs.items()
-                      if now >= cutoff and requested[meal] != previous[meal]]
+    locked_changes = [] if (user.is_superuser or is_global_manager(user)) else [
+        meal for meal, cutoff in cutoffs.items()
+        if now >= cutoff and requested[meal] != previous[meal]
+    ]
     if locked_changes:
         names = ", ".join(meal.capitalize() for meal in locked_changes)
         raise HTTPException(403, f"The deadline has passed for: {names}.")
@@ -822,10 +1070,24 @@ def dashboard(user=Depends(current_user)):
     tomorrow = today + dt.timedelta(days=1)
     s = summary(today.year, today.month)
     today_meals = sum(r["count"] for r in day_entries(MealRecord, today))
-    plan = plan_for_day(tomorrow, user)
+    upcoming_dates = [today + dt.timedelta(days=offset) for offset in range(1, 4)]
+    menus = {
+        menu.date: menu
+        for menu in DailyMenu.objects.filter(date__in=upcoming_dates)
+    }
+    upcoming_menus = [
+        dict(
+            date=day.isoformat(),
+            breakfast=menus[day].breakfast if day in menus else "",
+            lunch=menus[day].lunch if day in menus else "",
+            dinner=menus[day].dinner if day in menus else "",
+        )
+        for day in upcoming_dates
+    ]
     day_row = next((r for r in daily_rows(today.year, today.month) if r["date"] == today.isoformat()), None)
     return dict(today=today.isoformat(), tomorrow=tomorrow.isoformat(), summary=s,
                 month=month_info(get_month(today.year, today.month), user),
                 today_meals=today_meals, today_rate=day_row["rate"] if day_row else 0,
-                today_market=day_row["market"] if day_row else 0,
-                shopper=schedule_payload(tomorrow), plan=plan, shoplist=get_list(tomorrow, user))
+                today_market=day_row["market"] if day_row else 0, upcoming_menus=upcoming_menus,
+                shopper=schedule_payload(tomorrow), plan=plan_for_day(tomorrow, user),
+                shoplist=get_list(tomorrow, user))

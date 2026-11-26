@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { addDays, api, iso } from "../api.js";
 import { useApp } from "../ctx.js";
 import { Empty, Msg } from "../ui.jsx";
@@ -11,19 +11,30 @@ export default function Planner() {
   const [entries, setEntries] = useState([]);
   const [dirtyPlanIds, setDirtyPlanIds] = useState([]);
   const [myPlan, setMyPlan] = useState(null);
+  const [menu, setMenu] = useState(null);
   const [myMsg, setMyMsg] = useState({ text: "", ok: false });
+  const [menuMsg, setMenuMsg] = useState({ text: "", ok: false });
   const [items, setItems] = useState([]);
   const [nf, setNf] = useState({ name: "", quantity: "" });
   const [msg, setMsg] = useState({ text: "", ok: false });
+  const planRequestId = useRef(0);
   const loadList = () => api(`/shoplist/${day}`).then(setItems);
+  const loadPlan = async (targetDay) => {
+    const requestId = ++planRequestId.current;
+    const result = await api(`/plan/${targetDay}`);
+    if (requestId === planRequestId.current) setEntries(result.entries);
+  };
   const fail = (x) => setMsg({ text: x.message, ok: false });
 
   useEffect(() => {
     setEntries([]);
     setDirtyPlanIds([]);
     setMyPlan(null);
+    setMenu(null);
     setMyMsg({ text: "", ok: false });
-    api(`/plan/${day}`).then((r) => setEntries(r.entries)).catch(fail);
+    setMenuMsg({ text: "", ok: false });
+    loadPlan(day).catch(fail);
+    api(`/menu/${day}`).then(setMenu).catch((x) => setMenuMsg({ text: x.message, ok: false }));
     loadList().catch(fail);
     if (user.member_id) {
       api(`/my-plan/${day}`).then(setMyPlan).catch((x) => setMyMsg({ text: x.message, ok: false }));
@@ -59,9 +70,27 @@ export default function Planner() {
       const choices = Object.fromEntries(MEALS.map(([field]) => [field, Boolean(myPlan[field])]));
       const r = await api(`/my-plan/${day}`, { method: "PUT", body: choices });
       setMyPlan(r);
+      const savedChoices = Object.fromEntries(MEALS.map(([field]) => [field, Boolean(r[field])]));
+      const savedCount = Object.values(savedChoices).filter(Boolean).length;
+      planRequestId.current += 1;
+      setEntries((current) => current.map((entry) => entry.member_id === r.member_id
+        ? { ...entry, ...savedChoices, count: savedCount, legacy_count: 0 }
+        : entry));
       setMyMsg({ text: "Your meal choices are saved.", ok: true });
     } catch (x) {
       setMyMsg({ text: x.message, ok: false });
+    }
+  };
+
+  const saveMenu = async (event) => {
+    event.preventDefault();
+    try {
+      const payload = Object.fromEntries(MEALS.map(([field]) => [field, menu[field]]));
+      const result = await api(`/menu/${day}`, { method: "PUT", body: payload });
+      setMenu(result);
+      setMenuMsg({ text: "Meal dishes saved.", ok: true });
+    } catch (x) {
+      setMenuMsg({ text: x.message, ok: false });
     }
   };
 
@@ -83,12 +112,12 @@ export default function Planner() {
   return (
     <>
       <h2>Next-day plan</h2>
-      {!canManage && <p className="hint">View-only for shared plans and the grocery list. The admin or this month’s assigned manager can edit them.</p>}
+      {!canManage && <p className="hint">View-only for shared plans and the grocery list. The admin or designated app manager can edit them.</p>}
       <label className="solo">Plan for<input type="date" value={day} onChange={(e) => setDay(e.target.value)} /></label>
       <Msg {...msg} />
       {user.member_id && <section className="panel">
         <h3>Your meal choices</h3>
-        <p className="hint">Choose one serving or none for each meal. Breakfast and lunch close at 12:00 AM on the meal date; dinner closes at 3:00 PM that day.</p>
+        <p className="hint">Choose one serving or none for each meal. For the selected meal date, breakfast and lunch close at 12:00 AM at the start of the previous day; dinner closes at 3:00 PM on the selected date.</p>
         {myPlan && <>
           <div className="row">
             {MEALS.map(([field, label]) => (
@@ -104,11 +133,42 @@ export default function Planner() {
           <button className="primary" disabled={!Object.values(myPlan.editable).some(Boolean)} onClick={saveMyPlan}>Save my choices</button>
         </>}
       </section>}
+      <section className="panel meal-menu-editor">
+        <h3>Meal dishes</h3>
+        <p className="hint">Add the specific dishes to prepare for each meal on {day}.</p>
+        {!menu ? <><Msg {...menuMsg} /><p className="hint">Loading meal menu…</p></> : menu.can_edit ? (
+          <form onSubmit={saveMenu}>
+            <div className="meal-menu-fields">
+              {MEALS.map(([field, label]) => (
+                <label key={field}>{label} dishes
+                  <textarea maxLength={500} rows={3} value={menu[field]}
+                    placeholder={`Add ${label.toLowerCase()} dishes`}
+                    onChange={(event) => setMenu({ ...menu, [field]: event.target.value })} />
+                </label>
+              ))}
+            </div>
+            <Msg {...menuMsg} />
+            <button className="primary">Save meal dishes</button>
+          </form>
+        ) : (
+          <>
+            <div className="meal-menu-fields">
+              {MEALS.map(([field, label]) => (
+                <div key={field} className={`meal-menu-card meal-menu-${field}`}>
+                  <strong>{label}</strong>
+                  <p>{menu[field] || "No dishes planned."}</p>
+                </div>
+              ))}
+            </div>
+            <Msg {...menuMsg} />
+          </>
+        )}
+      </section>
       <div className="cols">
         <section className="panel">
           <h3>Expected meals <span className="num">{total}</span></h3>
           {canManage ? <>
-            <p className="hint">As the admin or assigned manager, you can update any member’s choices, including after the deadlines.</p>
+            <p className="hint">As the admin or designated app manager, you can update any member’s choices, including after the deadlines.</p>
             <table><thead><tr><th>Member</th>{MEALS.map(([, label]) => <th key={label}>{label}</th>)}<th className="r">Total</th></tr></thead>
               <tbody>{entries.map((entry) => (
                 <tr key={entry.member_id}>
