@@ -7,7 +7,12 @@ export async function api(path, { method = "GET", body } = {}) {
     headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
-  const data = await res.json().catch(() => ({}));
+  if (!res.headers.get("content-type")?.includes("json")) {
+    const err = new Error(`The server returned a non-JSON response (HTTP ${res.status}). Check the API URL and backend availability.`);
+    err.status = res.status;
+    throw err;
+  }
+  const data = await res.json();
   if (!res.ok) {
     const d = data.detail;
     const msg = typeof d === "string" ? d : Array.isArray(d) ? d.map((x) => x.msg).join("; ") : "Something went wrong.";

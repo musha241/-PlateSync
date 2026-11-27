@@ -23,7 +23,9 @@ npm run dev                                            # http://localhost:5173
 ```
 For a Cloudflare Quick Tunnel to the Vite dev server, add its exact hostname (without scheme or
 port) to `frontend/.env.local` as `VITE_DEV_ALLOWED_HOSTS=<tunnel-hostname>` and restart Vite when
-the temporary hostname changes. Do not use `true` or a wildcard host allowlist.
+the temporary hostname changes. If the Docker API uses a non-default host port, set
+`VITE_API_PROXY_TARGET=http://127.0.0.1:<api-port>` in that file; keep `VITE_API_BASE_URL` unset so
+the browser uses Vite's same-origin `/api` proxy. Do not use `true` or a wildcard host allowlist.
 Optional Django admin: `python manage.py createsuperuser` then `python manage.py runserver 8001` -> /admin
 
 ## Docker Compose (local API and PostgreSQL)
@@ -73,6 +75,10 @@ container. In the Supabase dashboard, open **Connect** and copy the connection U
 Docker backend on an IPv4-only host, use Supabase's **Session pooler** URI; use the direct URI when
 the host supports the project's IPv6 endpoint. Use the actual host, username, and port Supabase
 shows. URL-encode reserved characters in the database password.
+
+The `SUPABASE_URL`, publishable key, secret key, and JWKS URL are not PostgreSQL connection
+credentials and are not used by this PostgreSQL-only integration. Do not put Supabase API keys in
+the frontend or backend environment for this setup.
 
 Set `DATABASE_URL` to that URI in the backend's secret/environment settings. Production settings
 already require PostgreSQL and require SSL when `DEBUG=false`. The container runs Django migrations
