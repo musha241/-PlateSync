@@ -666,9 +666,9 @@ class Entries(BaseModel):
 
 class PlanEntry(BaseModel):
     member_id: int
-    breakfast: bool
-    lunch: bool
-    dinner: bool
+    breakfast: int = Field(ge=0, le=20, strict=True)
+    lunch: int = Field(ge=0, le=20, strict=True)
+    dinner: int = Field(ge=0, le=20, strict=True)
 
 
 class PlanEntries(BaseModel):
@@ -678,9 +678,9 @@ class PlanEntries(BaseModel):
 class MealChoices(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    breakfast: bool
-    lunch: bool
-    dinner: bool
+    breakfast: int = Field(ge=0, le=20, strict=True)
+    lunch: int = Field(ge=0, le=20, strict=True)
+    dinner: int = Field(ge=0, le=20, strict=True)
 
 
 class DailyMenuInput(BaseModel):
@@ -730,14 +730,14 @@ def plan_for_day(day: dt.date, user=Depends(current_user)):
         plan = plans.get(member.id)
         legacy = bool(plan and all(getattr(plan, meal) is None for meal in ("breakfast", "lunch", "dinner")))
         choices = {
-            meal: getattr(plan, meal) if plan and getattr(plan, meal) is not None else False
+            meal: getattr(plan, meal) if plan and getattr(plan, meal) is not None else 0
             for meal in ("breakfast", "lunch", "dinner")
         }
         count = f(plan.count) if legacy else sum(choices.values())
         rows.append(dict(member_id=member.id, name=member.name, **choices, count=count,
                          legacy_count=f(plan.count) if legacy else 0))
     meal_counts = {
-        meal: sum(bool(row[meal]) for row in rows)
+        meal: sum(row[meal] for row in rows)
         for meal in ("breakfast", "lunch", "dinner")
     }
     return dict(date=day.isoformat(), entries=rows, total=sum(r["count"] for r in rows),
@@ -782,13 +782,13 @@ def save_plan(day: dt.date, b: PlanEntries, user=Depends(current_user)):
 
 def meal_cutoffs(day):
     tz = timezone.get_current_timezone()
-    breakfast_lunch = timezone.make_aware(
-        dt.datetime.combine(day - dt.timedelta(days=1), dt.time.min), tz)
-    dinner = timezone.make_aware(dt.datetime.combine(day, dt.time(15)), tz)
+    breakfast = timezone.make_aware(
+        dt.datetime.combine(day - dt.timedelta(days=1), dt.time(22)), tz)
+    lunch_dinner = timezone.make_aware(dt.datetime.combine(day, dt.time(15)), tz)
     return {
-        "breakfast": breakfast_lunch,
-        "lunch": breakfast_lunch,
-        "dinner": dinner,
+        "breakfast": breakfast,
+        "lunch": lunch_dinner,
+        "dinner": lunch_dinner,
     }
 
 
@@ -800,7 +800,7 @@ def my_plan_payload(day, member, user):
     manager_override = user.is_superuser or is_global_manager(user)
     month_open = not month or not month.is_finalized or manager_override
     choices = {
-        meal: bool(getattr(plan, meal)) if plan and getattr(plan, meal) is not None else False
+        meal: getattr(plan, meal) if plan and getattr(plan, meal) is not None else 0
         for meal in ("breakfast", "lunch", "dinner")
     }
     return dict(
@@ -835,7 +835,7 @@ def save_my_plan(day: dt.date, b: MealChoices, user=Depends(current_user)):
     require_unlocked(user, day)
     plan = MealPlan.objects.filter(member=member, date=day).first()
     previous = {
-        meal: bool(getattr(plan, meal)) if plan and getattr(plan, meal) is not None else False
+        meal: getattr(plan, meal) if plan and getattr(plan, meal) is not None else 0
         for meal in ("breakfast", "lunch", "dinner")
     }
     requested = b.model_dump()

@@ -339,9 +339,9 @@ class DashboardMealMenuTests(TransactionTestCase):
         MealPlan.objects.create(
             member=self.member,
             date=self.tomorrow,
-            breakfast=True,
-            lunch=True,
-            dinner=False,
+            breakfast=1,
+            lunch=1,
+            dinner=0,
             count=2,
         )
 
@@ -397,62 +397,82 @@ class DashboardMealMenuTests(TransactionTestCase):
             response = self.client.put(
                 f"/api/my-plan/{self.tomorrow.isoformat()}",
                 headers=self.member_headers,
-                json={"breakfast": False, "lunch": True, "dinner": True},
+                json={"breakfast": 0, "lunch": 4, "dinner": 2},
             )
         self.assertEqual(response.status_code, 200, response.text)
+        plan = MealPlan.objects.get(member=self.member, date=self.tomorrow)
+        self.assertEqual((plan.breakfast, plan.lunch, plan.dinner, plan.count), (0, 4, 2, 6))
 
         response = self.client.get("/api/dashboard", headers=self.member_headers)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["plan"]["meal_counts"], {
             "breakfast": 0,
-            "lunch": 1,
-            "dinner": 1,
+            "lunch": 4,
+            "dinner": 2,
         })
 
-    def test_regular_member_cutoffs_are_previous_day_midnight_and_meal_day_3_pm(self):
+    def test_regular_member_cutoffs_are_10_pm_previous_night_and_3_pm_meal_day(self):
         timezone_instance = timezone.get_current_timezone()
-        breakfast_lunch_cutoff = timezone.make_aware(
-            dt.datetime.combine(self.tomorrow - dt.timedelta(days=1), dt.time.min),
+        breakfast_cutoff = timezone.make_aware(
+            dt.datetime.combine(self.tomorrow - dt.timedelta(days=1), dt.time(22)),
             timezone_instance,
         )
-        before_cutoff = breakfast_lunch_cutoff - dt.timedelta(seconds=1)
+        before_cutoff = breakfast_cutoff - dt.timedelta(seconds=1)
 
         with patch("api.main.timezone.localtime", return_value=before_cutoff):
             response = self.client.put(
                 f"/api/my-plan/{self.tomorrow.isoformat()}",
                 headers=self.member_headers,
-                json={"breakfast": False, "lunch": False, "dinner": False},
+                json={"breakfast": 2, "lunch": 3, "dinner": 4},
             )
         self.assertEqual(response.status_code, 200, response.text)
 
-        with patch("api.main.timezone.localtime", return_value=breakfast_lunch_cutoff):
+        with patch("api.main.timezone.localtime", return_value=breakfast_cutoff):
             response = self.client.get(
                 f"/api/my-plan/{self.tomorrow.isoformat()}",
                 headers=self.member_headers,
             )
             self.assertEqual(response.json()["editable"], {
                 "breakfast": False,
-                "lunch": False,
+                "lunch": True,
                 "dinner": True,
             })
             response = self.client.put(
                 f"/api/my-plan/{self.tomorrow.isoformat()}",
                 headers=self.member_headers,
-                json={"breakfast": True, "lunch": False, "dinner": False},
+                json={"breakfast": 3, "lunch": 3, "dinner": 4},
             )
             self.assertEqual(response.status_code, 403)
             response = self.client.put(
                 f"/api/my-plan/{self.tomorrow.isoformat()}",
                 headers=self.member_headers,
-                json={"breakfast": False, "lunch": False, "dinner": True},
+                json={"breakfast": 2, "lunch": 5, "dinner": 4},
             )
         self.assertEqual(response.status_code, 200, response.text)
 
-        dinner_cutoff = timezone.make_aware(
+        lunch_dinner_cutoff = timezone.make_aware(
             dt.datetime.combine(self.tomorrow, dt.time(15)),
             timezone_instance,
         )
-        with patch("api.main.timezone.localtime", return_value=dinner_cutoff):
+        before_lunch_dinner_cutoff = lunch_dinner_cutoff - dt.timedelta(seconds=1)
+        with patch("api.main.timezone.localtime", return_value=before_lunch_dinner_cutoff):
+            response = self.client.get(
+                f"/api/my-plan/{self.tomorrow.isoformat()}",
+                headers=self.member_headers,
+            )
+            self.assertEqual(response.json()["editable"], {
+                "breakfast": False,
+                "lunch": True,
+                "dinner": True,
+            })
+            response = self.client.put(
+                f"/api/my-plan/{self.tomorrow.isoformat()}",
+                headers=self.member_headers,
+                json={"breakfast": 2, "lunch": 6, "dinner": 7},
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+
+        with patch("api.main.timezone.localtime", return_value=lunch_dinner_cutoff):
             response = self.client.get(
                 f"/api/my-plan/{self.tomorrow.isoformat()}",
                 headers=self.member_headers,
@@ -465,9 +485,26 @@ class DashboardMealMenuTests(TransactionTestCase):
             response = self.client.put(
                 f"/api/my-plan/{self.tomorrow.isoformat()}",
                 headers=self.member_headers,
-                json={"breakfast": False, "lunch": False, "dinner": False},
+                json={"breakfast": 2, "lunch": 6, "dinner": 8},
             )
         self.assertEqual(response.status_code, 403)
+
+    def test_member_meal_quantities_must_be_integers_between_zero_and_twenty(self):
+        before_cutoff = api.meal_cutoffs(self.tomorrow)["breakfast"] - dt.timedelta(seconds=1)
+        invalid_payloads = (
+            {"breakfast": 21, "lunch": 0, "dinner": 0},
+            {"breakfast": 1.5, "lunch": 0, "dinner": 0},
+            {"breakfast": -1, "lunch": 0, "dinner": 0},
+        )
+        with patch("api.main.timezone.localtime", return_value=before_cutoff):
+            for payload in invalid_payloads:
+                with self.subTest(payload=payload):
+                    response = self.client.put(
+                        f"/api/my-plan/{self.tomorrow.isoformat()}",
+                        headers=self.member_headers,
+                        json=payload,
+                    )
+                    self.assertEqual(response.status_code, 422)
 
     def test_admin_and_manager_can_edit_after_all_meal_cutoffs(self):
         self.member.is_global_manager = True
@@ -482,7 +519,7 @@ class DashboardMealMenuTests(TransactionTestCase):
             response = self.client.put(
                 f"/api/my-plan/{self.tomorrow.isoformat()}",
                 headers=self.member_headers,
-                json={"breakfast": True, "lunch": True, "dinner": True},
+                json={"breakfast": 3, "lunch": 4, "dinner": 5},
             )
             self.assertEqual(response.status_code, 200, response.text)
 
@@ -491,9 +528,9 @@ class DashboardMealMenuTests(TransactionTestCase):
                 headers=self.member_headers,
                 json={"entries": [{
                     "member_id": other_member.id,
-                    "breakfast": True,
-                    "lunch": True,
-                    "dinner": True,
+                    "breakfast": 1,
+                    "lunch": 2,
+                    "dinner": 3,
                 }]},
             )
             self.assertEqual(response.status_code, 200, response.text)
@@ -503,9 +540,9 @@ class DashboardMealMenuTests(TransactionTestCase):
                 headers=self.admin_headers,
                 json={"entries": [{
                     "member_id": self.member.id,
-                    "breakfast": False,
-                    "lunch": False,
-                    "dinner": False,
+                    "breakfast": 0,
+                    "lunch": 0,
+                    "dinner": 0,
                 }]},
             )
         self.assertEqual(response.status_code, 200, response.text)

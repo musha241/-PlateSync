@@ -51,9 +51,9 @@ export default function Planner() {
         body: {
           entries: entries.filter((e) => dirtyPlanIds.includes(e.member_id)).map((e) => ({
             member_id: e.member_id,
-            breakfast: Boolean(e.breakfast),
-            lunch: Boolean(e.lunch),
-            dinner: Boolean(e.dinner),
+            breakfast: Number(e.breakfast),
+            lunch: Number(e.lunch),
+            dinner: Number(e.dinner),
           })),
         },
       });
@@ -67,11 +67,11 @@ export default function Planner() {
 
   const saveMyPlan = async () => {
     try {
-      const choices = Object.fromEntries(MEALS.map(([field]) => [field, Boolean(myPlan[field])]));
+      const choices = Object.fromEntries(MEALS.map(([field]) => [field, Number(myPlan[field] || 0)]));
       const r = await api(`/my-plan/${day}`, { method: "PUT", body: choices });
       setMyPlan(r);
-      const savedChoices = Object.fromEntries(MEALS.map(([field]) => [field, Boolean(r[field])]));
-      const savedCount = Object.values(savedChoices).filter(Boolean).length;
+      const savedChoices = Object.fromEntries(MEALS.map(([field]) => [field, Number(r[field])]));
+      const savedCount = Object.values(savedChoices).reduce((sum, count) => sum + count, 0);
       planRequestId.current += 1;
       setEntries((current) => current.map((entry) => entry.member_id === r.member_id
         ? { ...entry, ...savedChoices, count: savedCount, legacy_count: 0 }
@@ -97,7 +97,7 @@ export default function Planner() {
   const changePlanChoice = (memberId, field, value) => {
     setEntries(entries.map((entry) => {
       if (entry.member_id !== memberId) return entry;
-      const updated = { ...entry, [field]: value, legacy_count: 0 };
+      const updated = { ...entry, [field]: Number(value), legacy_count: 0 };
       updated.count = MEALS.reduce((count, [meal]) => count + Number(updated[meal]), 0);
       return updated;
     }));
@@ -117,20 +117,20 @@ export default function Planner() {
       <Msg {...msg} />
       {user.member_id && <section className="panel">
         <h3>Your meal choices</h3>
-        <p className="hint">Choose one serving or none for each meal. For the selected meal date, breakfast and lunch close at 12:00 AM at the start of the previous day; dinner closes at 3:00 PM on the selected date.</p>
+        <p className="hint">Choose 0–20 servings for each meal. Breakfast closes at 10:00 PM the previous night; lunch and dinner close at 3:00 PM on the selected date.</p>
         {myPlan && <>
           <div className="row">
             {MEALS.map(([field, label]) => (
-              <label key={field}>
-                <input type="checkbox" checked={Boolean(myPlan[field])} disabled={!myPlan.editable[field]}
-                  onChange={(e) => setMyPlan({ ...myPlan, [field]: e.target.checked })} />
-                {label}
+              <label key={field}>{label} servings
+                <input type="number" min="0" max="20" step="1" value={myPlan[field] ?? 0}
+                  disabled={!myPlan.editable[field]}
+                  onChange={(e) => setMyPlan({ ...myPlan, [field]: e.target.value === "" ? "" : e.target.valueAsNumber })} />
               </label>
             ))}
           </div>
           {myPlan.legacy_count > 0 && <p className="hint">An older aggregate plan has {myPlan.legacy_count} meals, but its meal types are unknown.</p>}
           <Msg {...myMsg} />
-          <button className="primary" disabled={!Object.values(myPlan.editable).some(Boolean)} onClick={saveMyPlan}>Save my choices</button>
+          <button className="primary" disabled={!Object.values(myPlan.editable).some(Boolean)} onClick={saveMyPlan}>Save meal quantities</button>
         </>}
       </section>}
       <section className="panel meal-menu-editor">
@@ -173,8 +173,8 @@ export default function Planner() {
               <tbody>{entries.map((entry) => (
                 <tr key={entry.member_id}>
                   <td>{entry.name}</td>
-                  {MEALS.map(([field, label]) => <td key={field}><input aria-label={`${entry.name} ${label}`} type="checkbox" checked={Boolean(entry[field])}
-                    onChange={(e) => changePlanChoice(entry.member_id, field, e.target.checked)} /></td>)}
+                  {MEALS.map(([field, label]) => <td key={field}><input aria-label={`${entry.name} ${label} servings`} type="number" min="0" max="20" step="1" value={entry[field]}
+                    onChange={(e) => changePlanChoice(entry.member_id, field, e.target.value === "" ? 0 : e.target.valueAsNumber)} /></td>)}
                   <td className="r num">{entry.legacy_count > 0 ? `Legacy ${entry.legacy_count}` : entry.count}</td>
                 </tr>))}</tbody>
             </table>

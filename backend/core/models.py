@@ -68,12 +68,26 @@ class MealPlan(models.Model):
     member = models.ForeignKey(Member, on_delete=models.CASCADE, related_name="plans")
     date = models.DateField()
     count = models.DecimalField(max_digits=5, decimal_places=1, default=0)
-    breakfast = models.BooleanField(null=True, blank=True)
-    lunch = models.BooleanField(null=True, blank=True)
-    dinner = models.BooleanField(null=True, blank=True)
+    breakfast = models.PositiveSmallIntegerField(null=True, blank=True)
+    lunch = models.PositiveSmallIntegerField(null=True, blank=True)
+    dinner = models.PositiveSmallIntegerField(null=True, blank=True)
 
     class Meta:
         unique_together = ("member", "date")
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(breakfast__isnull=True) | models.Q(breakfast__lte=20),
+                name="mealplan_breakfast_lte_20",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(lunch__isnull=True) | models.Q(lunch__lte=20),
+                name="mealplan_lunch_lte_20",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(dinner__isnull=True) | models.Q(dinner__lte=20),
+                name="mealplan_dinner_lte_20",
+            ),
+        ]
 
 
 class DailyMenu(models.Model):
