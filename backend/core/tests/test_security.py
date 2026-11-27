@@ -26,7 +26,11 @@ class ProductionSettingsTests(SimpleTestCase):
         env.pop("DEBUG", None)
         env.update(updates)
         return subprocess.run(
-            [sys.executable, "-c", "import config.settings"],
+            [
+                sys.executable,
+                "-c",
+                "import config.settings as settings; print(settings.DATABASES['default']['ENGINE'])",
+            ],
             cwd=os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
             env=env,
             capture_output=True,
@@ -53,29 +57,29 @@ class ProductionSettingsTests(SimpleTestCase):
         self.assertNotEqual(wildcard_hosts.returncode, 0)
         self.assertIn("specific hostnames", wildcard_hosts.stderr)
 
-        missing_database = self.run_settings_import(
-            DEBUG="false",
-            PLATESYNC_SECRET_KEY="s" * 32,
-            ALLOWED_HOSTS="api.example.test",
-        )
-        self.assertNotEqual(missing_database.returncode, 0)
-        self.assertIn("Set DATABASE_URL", missing_database.stderr)
-
         valid = self.run_settings_import(
             DEBUG="false",
             PLATESYNC_SECRET_KEY="s" * 32,
             ALLOWED_HOSTS="api.example.test",
-            DATABASE_URL="postgresql://test:test@localhost/platesync",
         )
         self.assertEqual(valid.returncode, 0, valid.stderr)
+        self.assertEqual(valid.stdout.strip(), "django.db.backends.sqlite3")
 
         legacy_secret = self.run_settings_import(
             DEBUG="false",
             RASHAM_SECRET_KEY="l" * 32,
             ALLOWED_HOSTS="api.example.test",
-            DATABASE_URL="postgresql://test:test@localhost/platesync",
         )
         self.assertEqual(legacy_secret.returncode, 0, legacy_secret.stderr)
+        self.assertEqual(legacy_secret.stdout.strip(), "django.db.backends.sqlite3")
+
+    def test_database_url_cannot_override_sqlite(self):
+        result = self.run_settings_import(
+            DEBUG="true",
+            DATABASE_URL="postgresql://test:test@localhost/platesync",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "django.db.backends.sqlite3")
 
 
 class PasswordResetSecurityTests(TransactionTestCase):
