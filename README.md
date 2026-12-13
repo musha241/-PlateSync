@@ -72,8 +72,10 @@ Vercel project environment to the Render API origin followed by `/api` (for exam
 `https://platesync-api.onrender.com/api`). Redeploy after setting or changing it.
 Use the Vercel production origin as `CORS_ALLOWED_ORIGINS` in Render.
 
-The free Render tier may sleep between requests. The local SQLite database is not
-copied to Supabase; only the schema is created by migrations.
+Dashboard and meal updates use fewer database round trips, and date-filtered tables
+have indexes for common reads. The free Render tier can still sleep between requests;
+a cold start may take 50 seconds or more. The local SQLite database is not copied to
+Supabase; only the schema is created by migrations.
 # -PlateSync
 # -PlateSync
 # -PlateSync
