@@ -54,6 +54,12 @@ Render installs `backend/requirements.txt` and runs Django migrations at service
 startup before launching the API. This creates the schema in the Supabase database;
 it does not copy records from the local SQLite database.
 
+To create the first production administrator, set `PLATESYNC_ADMIN_USERNAME` and
+`PLATESYNC_ADMIN_PASSWORD` in Render's environment settings, optionally set
+`PLATESYNC_ADMIN_EMAIL`, and redeploy. Startup creates the admin only when no
+superuser exists; it leaves existing admin credentials unchanged. Remove the
+password variable after the account is created if you no longer need it.
+
 Set `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, and
 `DEFAULT_FROM_EMAIL` on the API host to enable production password-reset emails.
 
