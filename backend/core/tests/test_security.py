@@ -8,12 +8,24 @@ from unittest.mock import patch
 
 from PIL import Image
 from django.contrib.auth.models import User
+from django.db import connection
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from fastapi.testclient import TestClient
 
 import api.main as api
-from core.models import AccountProfile, DailyMenu, MealPlan, Member, Month
+from core.models import (
+    AccountProfile,
+    DailyMenu,
+    Deposit,
+    MealPlan,
+    MealRecord,
+    Member,
+    Month,
+    Shopping,
+    ShoppingItem,
+)
 
 
 class ProductionSettingsTests(SimpleTestCase):
@@ -118,6 +130,100 @@ class ProductionSettingsTests(SimpleTestCase):
         result = self.run_settings_import(DEBUG="true", DATABASE_URL="sqlite:///tmp/app.db")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("DATABASE_URL must use the postgres or postgresql scheme", result.stderr)
+
+
+class PerformanceOptimizationTests(TransactionTestCase):
+    def test_summary_uses_four_queries_and_includes_historical_members(self):
+        active = Member.objects.create(name="Active member")
+        inactive = Member.objects.create(name="Former member", is_active=False)
+        Deposit.objects.create(member=active, amount=100, date=dt.date(2026, 1, 2))
+        Deposit.objects.create(member=inactive, amount=25, date=dt.date(2026, 1, 3))
+        MealRecord.objects.create(member=active, date=dt.date(2026, 1, 2), count=4)
+        shopping = Shopping.objects.create(date=dt.date(2026, 1, 2))
+        ShoppingItem.objects.create(shopping=shopping, name="Rice", price=50)
+
+        with self.assertNumQueries(4):
+            result = api.summary(2026, 1)
+
+        self.assertEqual(result["total_members"], 1)
+        self.assertEqual(
+            [member["name"] for member in result["members"]],
+            ["Active member", "Former member"],
+        )
+        self.assertEqual(result["total_deposit"], 125)
+        self.assertEqual(result["total_market"], 50)
+
+    def test_meal_saves_use_one_bulk_write_and_keep_last_duplicate(self):
+        members = [Member.objects.create(name=f"Member {i}") for i in range(10)]
+        day = dt.date(2026, 1, 5)
+        entries = [
+            api.Entry(member_id=member.id, count=1)
+            for member in members
+        ]
+        entries.append(api.Entry(member_id=members[0].id, count=3))
+
+        with CaptureQueriesContext(connection) as queries:
+            api.save_entries(MealRecord, day, entries)
+
+        writes = [
+            query for query in queries
+            if query["sql"].lstrip().upper().startswith(("INSERT", "UPDATE"))
+        ]
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(MealRecord.objects.filter(date=day).count(), len(members))
+        self.assertEqual(
+            MealRecord.objects.get(member=members[0], date=day).count,
+            3,
+        )
+
+    def test_plan_saves_use_one_bulk_write(self):
+        members = [Member.objects.create(name=f"Planner {i}") for i in range(10)]
+        day = dt.date(2026, 1, 6)
+        entries = [
+            api.PlanEntry(member_id=member.id, breakfast=1, lunch=2, dinner=3)
+            for member in members
+        ]
+
+        with CaptureQueriesContext(connection) as queries:
+            api.save_plan_entries(day, entries)
+
+        writes = [
+            query for query in queries
+            if query["sql"].lstrip().upper().startswith(("INSERT", "UPDATE"))
+        ]
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(MealPlan.objects.filter(date=day).count(), len(members))
+        plan = MealPlan.objects.get(member=members[0], date=day)
+        self.assertEqual((plan.breakfast, plan.lunch, plan.dinner, plan.count), (1, 2, 3, 6))
+
+    def test_shopper_totals_are_aggregated_without_double_counting_same_shopper(self):
+        first = Member.objects.create(name="First")
+        second = Member.objects.create(name="Second")
+        split_trip = Shopping.objects.create(
+            date=dt.date(2026, 1, 1),
+            shopper=first,
+            second_shopper=second,
+        )
+        duplicate_trip = Shopping.objects.create(
+            date=dt.date(2026, 1, 2),
+            shopper=first,
+            second_shopper=first,
+        )
+        ShoppingItem.objects.create(shopping=split_trip, name="Item", price=10)
+        ShoppingItem.objects.create(shopping=duplicate_trip, name="Item", price=5)
+
+        ranked = api.ranked_shoppers(dt.date(2026, 1, 3), set())
+
+        self.assertEqual([shopper["member_id"] for shopper in ranked], [second.id, first.id])
+        self.assertEqual([shopper["total_spent"] for shopper in ranked], [10, 15])
+
+    def test_dashboard_returns_the_requested_month_summary(self):
+        user = User.objects.create_user(username="dashboard-user", password="test-pass")
+        Member.objects.create(name="Dashboard member")
+
+        result = api.dashboard(year=2025, month=12, user=user)
+
+        self.assertEqual((result["summary"]["year"], result["summary"]["month"]), (2025, 12))
 
 
 class PasswordResetSecurityTests(TransactionTestCase):

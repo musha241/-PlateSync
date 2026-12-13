@@ -7,11 +7,8 @@ export default function Dashboard() {
   const { ym, canManage } = useApp();
   const [d, setD] = useState(null);
   const [err, setErr] = useState("");
-  const load = () => Promise.all([
-    api("/dashboard"),
-    api(`/summary?year=${ym.year}&month=${ym.month}`),
-  ]).then(([dashboard, summary]) => {
-    setD({ ...dashboard, summary });
+  const load = () => api(`/dashboard?year=${ym.year}&month=${ym.month}`).then((dashboard) => {
+    setD(dashboard);
     setErr("");
   }).catch((e) => setErr(e.message));
   useEffect(() => { load(); }, [ym]);

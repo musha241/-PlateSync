@@ -17,6 +17,9 @@ class Member(models.Model):
     joined_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
+        indexes = [
+            models.Index(fields=["is_active", "name"], name="member_active_name_idx"),
+        ]
         constraints = [
             models.UniqueConstraint(
                 fields=("is_global_manager",),
@@ -52,6 +55,9 @@ class Deposit(models.Model):
     created_by = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
 
     class Meta:
+        indexes = [
+            models.Index(fields=["date", "member"], name="deposit_date_member_idx"),
+        ]
         ordering = ["-created_at"]
 
 
@@ -62,6 +68,9 @@ class MealRecord(models.Model):
 
     class Meta:
         unique_together = ("member", "date")
+        indexes = [
+            models.Index(fields=["date"], name="mealrecord_date_idx"),
+        ]
 
 
 class MealPlan(models.Model):
@@ -74,6 +83,9 @@ class MealPlan(models.Model):
 
     class Meta:
         unique_together = ("member", "date")
+        indexes = [
+            models.Index(fields=["date", "member"], name="mealplan_date_member_idx"),
+        ]
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(breakfast__isnull=True) | models.Q(breakfast__lte=20),
@@ -105,6 +117,9 @@ class Shopping(models.Model):
     created_at = models.DateTimeField(default=timezone.now)
 
     class Meta:
+        indexes = [
+            models.Index(fields=["date"], name="shopping_date_idx"),
+        ]
         ordering = ["-date", "-id"]
 
 
@@ -127,3 +142,8 @@ class ListItem(models.Model):
     name = models.CharField(max_length=120)
     quantity = models.CharField(max_length=40, blank=True)
     done = models.BooleanField(default=False)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["date", "done", "id"], name="listitem_date_done_idx"),
+        ]

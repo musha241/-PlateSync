@@ -18,7 +18,7 @@ from django.contrib.auth.tokens import default_token_generator
 from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import F, Q, Sum
 from django.utils import timezone
 from django.utils.encoding import force_bytes, force_str
 from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
@@ -110,11 +110,14 @@ def require_unlocked(user, day: dt.date):
 
 
 def month_info(m: Month, user):
-    manager = Member.objects.filter(is_global_manager=True, is_active=True).first()
+    manager = Member.objects.filter(
+        is_global_manager=True,
+        is_active=True,
+    ).only("id", "name", "user_id").first()
     return dict(year=m.year, month=m.month, is_finalized=m.is_finalized,
                 manager_id=manager.id if manager else None,
                 manager_name=manager.name if manager else None,
-                can_manage=user.is_superuser or is_global_manager(user))
+                can_manage=user.is_superuser or bool(manager and manager.user_id == user.id))
 
 
 def day_entries(Model, d):
@@ -124,26 +127,59 @@ def day_entries(Model, d):
 
 
 def save_entries(Model, d, entries):
-    valid = set(Member.objects.filter(is_active=True).values_list("id", flat=True))
+    entries_by_member = {entry.member_id: entry for entry in entries}
+    if not entries_by_member:
+        return
+
+    valid = set(Member.objects.filter(
+        is_active=True,
+        id__in=entries_by_member,
+    ).values_list("id", flat=True))
+    invalid = next((member_id for member_id in entries_by_member if member_id not in valid), None)
+    if invalid is not None:
+        raise HTTPException(400, f"Unknown member {invalid}")
+
     with transaction.atomic():
-        for e in entries:
-            if e.member_id not in valid:
-                raise HTTPException(400, f"Unknown member {e.member_id}")
-            Model.objects.update_or_create(member_id=e.member_id, date=d, defaults={"count": e.count})
+        Model.objects.bulk_create(
+            [
+                Model(member_id=member_id, date=d, count=entry.count)
+                for member_id, entry in entries_by_member.items()
+            ],
+            update_conflicts=True,
+            unique_fields=["member", "date"],
+            update_fields=["count"],
+        )
 
 
 def save_plan_entries(day, entries):
-    valid = set(Member.objects.filter(is_active=True).values_list("id", flat=True))
+    entries_by_member = {entry.member_id: entry for entry in entries}
+    if not entries_by_member:
+        return
+
+    valid = set(Member.objects.filter(
+        is_active=True,
+        id__in=entries_by_member,
+    ).values_list("id", flat=True))
+    invalid = next((member_id for member_id in entries_by_member if member_id not in valid), None)
+    if invalid is not None:
+        raise HTTPException(400, f"Unknown member {invalid}")
+
     with transaction.atomic():
-        for entry in entries:
-            if entry.member_id not in valid:
-                raise HTTPException(400, f"Unknown member {entry.member_id}")
+        plans = []
+        for member_id, entry in entries_by_member.items():
             choices = entry.model_dump(exclude={"member_id"})
-            MealPlan.objects.update_or_create(
-                member_id=entry.member_id,
+            plans.append(MealPlan(
+                member_id=member_id,
                 date=day,
-                defaults={**choices, "count": D(sum(choices.values()))},
-            )
+                **choices,
+                count=D(sum(choices.values())),
+            ))
+        MealPlan.objects.bulk_create(
+            plans,
+            update_conflicts=True,
+            unique_fields=["member", "date"],
+            update_fields=["breakfast", "lunch", "dinner", "count"],
+        )
 
 
 
@@ -158,16 +194,19 @@ def summary(y, m):
     total_market = ShoppingItem.objects.filter(shopping__date__gte=s, shopping__date__lt=e) \
         .aggregate(t=Sum("price"))["t"] or D(0)
     rate = total_market / total_meals if total_meals else D(0)          
-    ids = set(dep_by) | set(meal_by) | set(Member.objects.filter(is_active=True).values_list("id", flat=True))
+    member_ids = set(dep_by) | set(meal_by)
+    members = Member.objects.filter(
+        Q(is_active=True) | Q(id__in=member_ids),
+    ).order_by("name")
     rows = []
-    for mem in Member.objects.filter(id__in=ids).order_by("name"):
+    for mem in members:
         dep, n = dep_by.get(mem.id, D(0)), meal_by.get(mem.id, D(0))
         cost = n * rate                                                  
         bal = dep - cost                                                 
         rows.append(dict(member_id=mem.id, name=mem.name, active=mem.is_active, deposit=money(dep),
                          meals=f(n), cost=money(cost), balance=money(bal),
                          status="positive" if bal > D("0.005") else "negative" if bal < D("-0.005") else "settled"))
-    return dict(year=y, month=m, total_members=Member.objects.filter(is_active=True).count(),
+    return dict(year=y, month=m, total_members=sum(mem.is_active for mem in members),
                 total_deposit=money(total_dep), total_market=money(total_market), total_meals=f(total_meals),
                 meal_rate=round(float(rate), 4), remaining_fund=money(total_dep - total_market),  
                 members=rows)
@@ -928,13 +967,30 @@ class AvailabilityIn(BaseModel):
 
 def ranked_shoppers(day, excluded_ids):
     totals = {}
-    trips = (Shopping.objects.filter(date__lt=day)
-             .annotate(total=Sum("items__price"))
-             .values("shopper_id", "second_shopper_id", "total"))
-    for trip in trips:
-        total = trip["total"] or D(0)
-        for mid in {trip["shopper_id"], trip["second_shopper_id"]} - {None}:
-            totals[mid] = totals.get(mid, D(0)) + total
+    primary_totals = (
+        ShoppingItem.objects.filter(
+            shopping__date__lt=day,
+            shopping__shopper_id__isnull=False,
+        )
+        .order_by()
+        .values(member_id=F("shopping__shopper_id"))
+        .annotate(total=Sum("price"))
+        .values("member_id", "total")
+    )
+    secondary_totals = (
+        ShoppingItem.objects.filter(
+            shopping__date__lt=day,
+            shopping__second_shopper_id__isnull=False,
+        )
+        .exclude(shopping__second_shopper_id=F("shopping__shopper_id"))
+        .order_by()
+        .values(member_id=F("shopping__second_shopper_id"))
+        .annotate(total=Sum("price"))
+        .values("member_id", "total")
+    )
+    for row in primary_totals.union(secondary_totals, all=True):
+        member_id = row["member_id"]
+        totals[member_id] = totals.get(member_id, D(0)) + (row["total"] or D(0))
 
     members = list(Member.objects.filter(is_active=True).exclude(id__in=excluded_ids))
     members.sort(key=lambda member: (totals.get(member.id, D(0)), member.name.casefold(), member.id))
@@ -945,7 +1001,10 @@ def ranked_shoppers(day, excluded_ids):
 
 
 def refresh_schedule(day):
-    schedule = ShopSchedule.objects.filter(date=day).first()
+    schedule = ShopSchedule.objects.select_related(
+        "member",
+        "second_member",
+    ).filter(date=day).first()
     excluded_ids = set(schedule.unavailable_members.values_list("id", flat=True)) if schedule else set()
     suggestions = ranked_shoppers(day, excluded_ids)
     primary_id = suggestions[0]["member_id"] if suggestions else None
@@ -956,8 +1015,7 @@ def refresh_schedule(day):
         schedule = ShopSchedule.objects.create(date=day, member_id=primary_id)
     else:
         schedule.member_id = primary_id
-        second_is_inactive = schedule.second_member_id and not Member.objects.filter(
-            id=schedule.second_member_id, is_active=True).exists()
+        second_is_inactive = schedule.second_member_id and not schedule.second_member.is_active
         if (schedule.second_member_id == primary_id or
                 schedule.second_member_id in excluded_ids or second_is_inactive):
             schedule.second_member = None
@@ -1082,11 +1140,21 @@ def get_summary(year: int, month: int, user=Depends(current_user)):
 
 
 @app.get("/api/dashboard")
-def dashboard(user=Depends(current_user)):
+def dashboard(year: int | None = None, month: int | None = None, user=Depends(current_user)):
     today = timezone.localdate()
     tomorrow = today + dt.timedelta(days=1)
-    s = summary(today.year, today.month)
-    today_meals = sum(r["count"] for r in day_entries(MealRecord, today))
+    summary_year = today.year if year is None else year
+    summary_month = today.month if month is None else month
+    s = summary(summary_year, summary_month)
+    meal_totals = MealRecord.objects.filter(date=today).aggregate(
+        active=Sum("count", filter=Q(member__is_active=True)),
+        all=Sum("count"),
+    )
+    today_meals = meal_totals["active"] or D(0)
+    rate_meals = meal_totals["all"] or D(0)
+    today_market = ShoppingItem.objects.filter(shopping__date=today).aggregate(
+        total=Sum("price"),
+    )["total"] or D(0)
     upcoming_dates = [today + dt.timedelta(days=offset) for offset in range(1, 4)]
     menus = {
         menu.date: menu
@@ -1101,10 +1169,10 @@ def dashboard(user=Depends(current_user)):
         )
         for day in upcoming_dates
     ]
-    day_row = next((r for r in daily_rows(today.year, today.month) if r["date"] == today.isoformat()), None)
+    today_rate = today_market / rate_meals if rate_meals else D(0)
     return dict(today=today.isoformat(), tomorrow=tomorrow.isoformat(), summary=s,
                 month=month_info(get_month(today.year, today.month), user),
-                today_meals=today_meals, today_rate=day_row["rate"] if day_row else 0,
-                today_market=day_row["market"] if day_row else 0, upcoming_menus=upcoming_menus,
+                today_meals=f(today_meals), today_rate=round(float(today_rate), 4),
+                today_market=money(today_market), upcoming_menus=upcoming_menus,
                 shopper=schedule_payload(tomorrow), plan=plan_for_day(tomorrow, user),
                 shoplist=get_list(tomorrow, user))
