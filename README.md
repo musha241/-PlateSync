@@ -42,8 +42,9 @@ Create a Render Web Service from this repository using the included `render.yaml
 It uses the free instance tier. Configure these values in Render's environment
 settings; do not commit them:
 
-- `DATABASE_URL`: Supabase PostgreSQL connection URI. Use the session pooler for a
-  long-running API service if direct database connectivity is unavailable. The URI
+- `DATABASE_URL`: Supabase PostgreSQL connection URI. Use the transaction pooler
+  (port `6543`) for this API service; the Django configuration disables prepared
+  statements and server-side cursors for transaction-pooler compatibility. The URI
   must use `postgresql://` or `postgres://`; SSL is required by default. Enter it
   directly in Render's secret environment settings.
 - `PLATESYNC_SECRET_KEY`: Render generates a private value when creating the service.

@@ -31,7 +31,9 @@ class ProductionSettingsTests(SimpleTestCase):
                 "-c",
                 "import config.settings as settings; "
                 "print(settings.DATABASES['default']['ENGINE']); "
-                "print(settings.DATABASES['default'].get('OPTIONS', {}).get('sslmode', ''))",
+                "print(settings.DATABASES['default'].get('OPTIONS', {}).get('sslmode', '')); "
+                "print(settings.DISABLE_SERVER_SIDE_CURSORS); "
+                "print(settings.DATABASES['default'].get('OPTIONS', {}).get('prepare_threshold', 'not-set'))",
             ],
             cwd=os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
             env=env,
@@ -99,7 +101,17 @@ class ProductionSettingsTests(SimpleTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             result.stdout.splitlines(),
-            ["django.db.backends.postgresql", "require"],
+            ["django.db.backends.postgresql", "require", "True", "None"],
+        )
+
+        session_pooler = self.run_settings_import(
+            DEBUG="true",
+            DATABASE_URL="postgresql://test:secret@db.example.test:5432/platesync",
+        )
+        self.assertEqual(session_pooler.returncode, 0, session_pooler.stderr)
+        self.assertEqual(
+            session_pooler.stdout.splitlines(),
+            ["django.db.backends.postgresql", "require", "False", "not-set"],
         )
 
     def test_database_url_rejects_non_postgresql_schemes(self):

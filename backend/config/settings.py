@@ -53,6 +53,8 @@ TEMPLATES = [{
         "django.contrib.messages.context_processors.messages"]},
 }]
 database_url = os.environ.get("DATABASE_URL")
+database_port = None
+DISABLE_SERVER_SIDE_CURSORS = False
 if database_url:
     try:
         parsed_database_url = urlsplit(database_url)
@@ -73,9 +75,13 @@ if database_url:
             "PASSWORD": unquote(parsed_database_url.password or ""),
             "HOST": parsed_database_url.hostname,
             "PORT": database_port or "",
-            "OPTIONS": {"sslmode": database_query.get("sslmode", ["require"])[0]},
+            "OPTIONS": {
+                "sslmode": database_query.get("sslmode", ["require"])[0],
+                **({"prepare_threshold": None} if database_port == 6543 else {}),
+            },
         }
     }
+    DISABLE_SERVER_SIDE_CURSORS = database_port == 6543
 else:
     if not DEBUG:
         raise ImproperlyConfigured("Set DATABASE_URL to Supabase PostgreSQL before running in production.")
