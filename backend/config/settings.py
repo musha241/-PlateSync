@@ -77,6 +77,8 @@ if database_url:
         }
     }
 else:
+    if not DEBUG:
+        raise ImproperlyConfigured("Set DATABASE_URL to Supabase PostgreSQL before running in production.")
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.sqlite3",

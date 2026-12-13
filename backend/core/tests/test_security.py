@@ -63,17 +63,33 @@ class ProductionSettingsTests(SimpleTestCase):
             DEBUG="false",
             PLATESYNC_SECRET_KEY="s" * 32,
             ALLOWED_HOSTS="api.example.test",
+            DATABASE_URL="postgresql://test:test@db.example.test/platesync",
         )
         self.assertEqual(valid.returncode, 0, valid.stderr)
-        self.assertEqual(valid.stdout.splitlines()[0], "django.db.backends.sqlite3")
+        self.assertEqual(valid.stdout.splitlines()[0], "django.db.backends.postgresql")
 
         legacy_secret = self.run_settings_import(
             DEBUG="false",
             RASHAM_SECRET_KEY="l" * 32,
             ALLOWED_HOSTS="api.example.test",
+            DATABASE_URL="postgresql://test:test@db.example.test/platesync",
         )
         self.assertEqual(legacy_secret.returncode, 0, legacy_secret.stderr)
-        self.assertEqual(legacy_secret.stdout.splitlines()[0], "django.db.backends.sqlite3")
+        self.assertEqual(legacy_secret.stdout.splitlines()[0], "django.db.backends.postgresql")
+
+    def test_production_requires_database_url(self):
+        result = self.run_settings_import(
+            DEBUG="false",
+            PLATESYNC_SECRET_KEY="s" * 32,
+            ALLOWED_HOSTS="api.example.test",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Set DATABASE_URL to Supabase PostgreSQL", result.stderr)
+
+    def test_development_defaults_to_sqlite(self):
+        result = self.run_settings_import(DEBUG="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[0], "django.db.backends.sqlite3")
 
     def test_database_url_selects_postgresql_and_defaults_to_ssl(self):
         result = self.run_settings_import(
