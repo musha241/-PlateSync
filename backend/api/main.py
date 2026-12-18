@@ -1,5 +1,6 @@
 """PlateSync API - FastAPI on top of the Django ORM (models, auth, admin, migrations)."""
 import base64, binascii, io, os, re, secrets, sys, calendar, datetime as dt
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
 
@@ -185,14 +186,30 @@ def save_plan_entries(day, entries):
 
 def summary(y, m):
     s, e = month_range(y, m)
-    dep_by = {r["member"]: r["t"] for r in
-              Deposit.objects.filter(date__gte=s, date__lt=e).values("member").annotate(t=Sum("amount"))}
-    meal_by = {r["member"]: r["t"] for r in
-               MealRecord.objects.filter(date__gte=s, date__lt=e).values("member").annotate(t=Sum("count"))}
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        deposit_future = pool.submit(
+            lambda: list(
+                Deposit.objects.filter(date__gte=s, date__lt=e)
+                .values("member").annotate(t=Sum("amount"))
+            )
+        )
+        meal_future = pool.submit(
+            lambda: list(
+                MealRecord.objects.filter(date__gte=s, date__lt=e)
+                .values("member").annotate(t=Sum("count"))
+            )
+        )
+        market_future = pool.submit(
+            lambda: ShoppingItem.objects.filter(
+                shopping__date__gte=s,
+                shopping__date__lt=e,
+            ).aggregate(t=Sum("price"))["t"] or D(0)
+        )
+        dep_by = {r["member"]: r["t"] for r in deposit_future.result()}
+        meal_by = {r["member"]: r["t"] for r in meal_future.result()}
+        total_market = market_future.result()
     total_dep = sum(dep_by.values(), D(0))
     total_meals = sum(meal_by.values(), D(0))
-    total_market = ShoppingItem.objects.filter(shopping__date__gte=s, shopping__date__lt=e) \
-        .aggregate(t=Sum("price"))["t"] or D(0)
     rate = total_market / total_meals if total_meals else D(0)          
     member_ids = set(dep_by) | set(meal_by)
     members = Member.objects.filter(
@@ -1145,21 +1162,39 @@ def dashboard(year: int | None = None, month: int | None = None, user=Depends(cu
     tomorrow = today + dt.timedelta(days=1)
     summary_year = today.year if year is None else year
     summary_month = today.month if month is None else month
-    s = summary(summary_year, summary_month)
-    meal_totals = MealRecord.objects.filter(date=today).aggregate(
-        active=Sum("count", filter=Q(member__is_active=True)),
-        all=Sum("count"),
-    )
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        summary_future = pool.submit(summary, summary_year, summary_month)
+        meal_totals_future = pool.submit(
+            lambda: MealRecord.objects.filter(date=today).aggregate(
+                active=Sum("count", filter=Q(member__is_active=True)),
+                all=Sum("count"),
+            )
+        )
+        market_future = pool.submit(
+            lambda: ShoppingItem.objects.filter(shopping__date=today).aggregate(
+                total=Sum("price"),
+            )["total"] or D(0)
+        )
+        menus_future = pool.submit(
+            lambda: list(DailyMenu.objects.filter(date__in=[
+                today + dt.timedelta(days=offset) for offset in range(1, 4)
+            ]))
+        )
+        plan_future = pool.submit(plan_for_day, tomorrow, user)
+        list_future = pool.submit(get_list, tomorrow, user)
+
+        s = summary_future.result()
+        meal_totals = meal_totals_future.result()
+        today_market = market_future.result()
+        menus = {menu.date: menu for menu in menus_future.result()}
+        plan = plan_future.result()
+        shoplist = list_future.result()
+
+    month = month_info(get_month(today.year, today.month), user)
+    shopper = schedule_payload(tomorrow)
     today_meals = meal_totals["active"] or D(0)
     rate_meals = meal_totals["all"] or D(0)
-    today_market = ShoppingItem.objects.filter(shopping__date=today).aggregate(
-        total=Sum("price"),
-    )["total"] or D(0)
     upcoming_dates = [today + dt.timedelta(days=offset) for offset in range(1, 4)]
-    menus = {
-        menu.date: menu
-        for menu in DailyMenu.objects.filter(date__in=upcoming_dates)
-    }
     upcoming_menus = [
         dict(
             date=day.isoformat(),
@@ -1171,8 +1206,7 @@ def dashboard(year: int | None = None, month: int | None = None, user=Depends(cu
     ]
     today_rate = today_market / rate_meals if rate_meals else D(0)
     return dict(today=today.isoformat(), tomorrow=tomorrow.isoformat(), summary=s,
-                month=month_info(get_month(today.year, today.month), user),
+                month=month,
                 today_meals=f(today_meals), today_rate=round(float(today_rate), 4),
                 today_market=money(today_market), upcoming_menus=upcoming_menus,
-                shopper=schedule_payload(tomorrow), plan=plan_for_day(tomorrow, user),
-                shoplist=get_list(tomorrow, user))
+                shopper=shopper, plan=plan, shoplist=shoplist)

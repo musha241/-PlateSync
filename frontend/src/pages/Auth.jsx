@@ -6,12 +6,15 @@ export default function Auth({ onAuth }) {
   const [mode, setMode] = useState("login"); // login | signup | forgot | reset
   const [f, setF] = useState({ name: "", username: "", email: "", password: "", uid: "", token: "" });
   const [msg, setMsg] = useState({ text: "", ok: false });
+  const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const fail = (e) => setMsg({ text: e.message, ok: false });
 
   const submit = async (e) => {
     e.preventDefault();
+    if (busy) return;
     setMsg({ text: "", ok: false });
+    setBusy(true);
     try {
       if (mode === "login") onAuth(await api("/auth/login", { method: "POST", body: { username: f.username, password: f.password } }));
       else if (mode === "signup") onAuth(await api("/auth/signup", { method: "POST", body: { name: f.name, username: f.username, email: f.email, password: f.password } }));
@@ -24,6 +27,7 @@ export default function Auth({ onAuth }) {
         setMode("login"); setMsg({ text: r.detail, ok: true });
       }
     } catch (x) { fail(x); }
+    finally { setBusy(false); }
   };
 
   const titles = { login: "Sign in", signup: "Create your account", forgot: "Reset your password", reset: "Choose a new password" };
@@ -41,7 +45,11 @@ export default function Auth({ onAuth }) {
         </>}
         {mode !== "forgot" && <label>{mode === "reset" ? "New password" : "Password"}<input type="password" required minLength={6} value={f.password} onChange={set("password")} autoComplete={mode === "login" ? "current-password" : "new-password"} /></label>}
         <Msg {...msg} />
-        <button className="primary">{{ login: "Sign in", signup: "Create account", forgot: "Get reset code", reset: "Save new password" }[mode]}</button>
+        <button className="primary" disabled={busy} aria-busy={busy}>
+          {busy
+            ? { login: "Signing in…", signup: "Creating account…", forgot: "Sending…", reset: "Saving…" }[mode]
+            : { login: "Sign in", signup: "Create account", forgot: "Get reset code", reset: "Save new password" }[mode]}
+        </button>
         <p className="auth-links">
           {mode !== "login" && <button type="button" className="link" onClick={() => setMode("login")}>Back to sign in</button>}
           {mode === "login" && <><button type="button" className="link" onClick={() => setMode("signup")}>Create an account</button><button type="button" className="link" onClick={() => setMode("forgot")}>Forgot password?</button></>}

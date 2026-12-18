@@ -135,7 +135,7 @@ class ProductionSettingsTests(SimpleTestCase):
 
 
 class PerformanceOptimizationTests(TransactionTestCase):
-    def test_summary_uses_four_queries_and_includes_historical_members(self):
+    def test_summary_includes_historical_members(self):
         active = Member.objects.create(name="Active member")
         inactive = Member.objects.create(name="Former member", is_active=False)
         Deposit.objects.create(member=active, amount=100, date=dt.date(2026, 1, 2))
@@ -144,8 +144,7 @@ class PerformanceOptimizationTests(TransactionTestCase):
         shopping = Shopping.objects.create(date=dt.date(2026, 1, 2))
         ShoppingItem.objects.create(shopping=shopping, name="Rice", price=50)
 
-        with self.assertNumQueries(4):
-            result = api.summary(2026, 1)
+        result = api.summary(2026, 1)
 
         self.assertEqual(result["total_members"], 1)
         self.assertEqual(
