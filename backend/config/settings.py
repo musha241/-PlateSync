@@ -55,8 +55,6 @@ TEMPLATES = [{
 database_url = os.environ.get("DATABASE_URL")
 database_port = None
 DISABLE_SERVER_SIDE_CURSORS = False
-CONN_MAX_AGE = 300
-CONN_HEALTH_CHECKS = True
 if database_url:
     try:
         parsed_database_url = urlsplit(database_url)
@@ -77,6 +75,8 @@ if database_url:
             "PASSWORD": unquote(parsed_database_url.password or ""),
             "HOST": parsed_database_url.hostname,
             "PORT": database_port or "",
+            "CONN_MAX_AGE": 300,
+            "CONN_HEALTH_CHECKS": True,
             "OPTIONS": {
                 "sslmode": database_query.get("sslmode", ["require"])[0],
                 **({"prepare_threshold": None} if database_port == 6543 else {}),

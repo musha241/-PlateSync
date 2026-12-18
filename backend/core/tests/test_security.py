@@ -46,8 +46,8 @@ class ProductionSettingsTests(SimpleTestCase):
                 "print(settings.DATABASES['default'].get('OPTIONS', {}).get('sslmode', '')); "
                 "print(settings.DISABLE_SERVER_SIDE_CURSORS); "
                 "print(settings.DATABASES['default'].get('OPTIONS', {}).get('prepare_threshold', 'not-set')); "
-                "print(settings.CONN_MAX_AGE); "
-                "print(settings.CONN_HEALTH_CHECKS)",
+                "print(settings.DATABASES['default'].get('CONN_MAX_AGE')); "
+                "print(settings.DATABASES['default'].get('CONN_HEALTH_CHECKS'))",
             ],
             cwd=os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
             env=env,
