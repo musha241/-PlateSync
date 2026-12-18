@@ -55,6 +55,10 @@ Render installs `backend/requirements.txt` and runs Django migrations at service
 startup before launching the API. This creates the schema in the Supabase database;
 it does not copy records from the local SQLite database.
 
+The API keeps a PostgreSQL connection alive for five minutes and checks it before
+reuse. This avoids opening a new transaction-pooler connection for every request,
+which significantly reduces dashboard, member, signup, and calculation latency.
+
 To create the first production administrator, set `PLATESYNC_ADMIN_USERNAME` and
 `PLATESYNC_ADMIN_PASSWORD` in Render's environment settings, optionally set
 `PLATESYNC_ADMIN_EMAIL`, and redeploy. Startup creates the admin only when no

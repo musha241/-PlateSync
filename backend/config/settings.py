@@ -55,6 +55,8 @@ TEMPLATES = [{
 database_url = os.environ.get("DATABASE_URL")
 database_port = None
 DISABLE_SERVER_SIDE_CURSORS = False
+CONN_MAX_AGE = 300
+CONN_HEALTH_CHECKS = True
 if database_url:
     try:
         parsed_database_url = urlsplit(database_url)
