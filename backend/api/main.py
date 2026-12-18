@@ -1,5 +1,6 @@
 """PlateSync API - FastAPI on top of the Django ORM (models, auth, admin, migrations)."""
 import base64, binascii, io, os, re, secrets, sys, calendar, datetime as dt
+import json
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
@@ -18,7 +19,7 @@ from django.contrib.auth.password_validation import validate_password
 from django.contrib.auth.tokens import default_token_generator
 from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import F, Q, Sum
 from django.utils import timezone
 from django.utils.encoding import force_bytes, force_str
@@ -1156,8 +1157,245 @@ def get_summary(year: int, month: int, user=Depends(current_user)):
     return dict(summary(year, month), daily=daily_rows(year, month))
 
 
-@app.get("/api/dashboard")
-def dashboard(year: int | None = None, month: int | None = None, user=Depends(current_user)):
+DASHBOARD_SQL = r"""
+WITH params AS (
+    SELECT %s::date AS today,
+           %s::date AS tomorrow,
+           %s::date AS summary_start,
+           %s::date AS summary_end,
+           %s::int AS summary_year,
+           %s::int AS summary_month,
+           %s::int AS current_year,
+           %s::int AS current_month
+),
+deposit_totals AS (
+    SELECT member_id, SUM(amount) AS total
+    FROM core_deposit, params
+    WHERE date >= summary_start AND date < summary_end
+    GROUP BY member_id
+),
+meal_totals AS (
+    SELECT member_id, SUM(count) AS total
+    FROM core_mealrecord, params
+    WHERE date >= summary_start AND date < summary_end
+    GROUP BY member_id
+),
+market_total AS (
+    SELECT COALESCE(SUM(i.price), 0) AS total
+    FROM core_shoppingitem i
+    JOIN core_shopping s ON s.id = i.shopping_id
+    CROSS JOIN params
+    WHERE s.date >= summary_start AND s.date < summary_end
+),
+summary_totals AS (
+    SELECT
+        COALESCE((SELECT SUM(total) FROM deposit_totals), 0) AS total_deposit,
+        COALESCE((SELECT SUM(total) FROM meal_totals), 0) AS total_meals,
+        (SELECT total FROM market_total) AS total_market
+),
+summary_totals_with_rate AS (
+    SELECT *,
+           CASE WHEN total_meals > 0 THEN total_market / total_meals ELSE 0 END AS rate
+    FROM summary_totals
+),
+summary_members AS (
+    SELECT m.id, m.name, m.is_active,
+           COALESCE(d.total, 0) AS deposit,
+           COALESCE(me.total, 0) AS meal,
+           COALESCE(me.total, 0) * st.rate AS cost,
+           COALESCE(d.total, 0) - COALESCE(me.total, 0) * st.rate AS balance
+    FROM core_member m
+    LEFT JOIN deposit_totals d ON d.member_id = m.id
+    LEFT JOIN meal_totals me ON me.member_id = m.id
+    CROSS JOIN summary_totals_with_rate st
+    WHERE m.is_active OR d.member_id IS NOT NULL OR me.member_id IS NOT NULL
+),
+summary_data AS (
+    SELECT jsonb_build_object(
+        'year', p.summary_year,
+        'month', p.summary_month,
+        'total_members', (SELECT COUNT(*) FROM core_member WHERE is_active),
+        'total_deposit', st.total_deposit,
+        'total_market', st.total_market,
+        'total_meals', st.total_meals,
+        'meal_rate', st.rate,
+        'remaining_fund', st.total_deposit - st.total_market,
+        'members', COALESCE((
+            SELECT jsonb_agg(jsonb_build_object(
+                'member_id', sm.id,
+                'name', sm.name,
+                'active', sm.is_active,
+                'deposit', sm.deposit,
+                'meals', sm.meal,
+                'cost', sm.cost,
+                'balance', sm.balance,
+                'status', CASE
+                    WHEN sm.balance > 0.005 THEN 'positive'
+                    WHEN sm.balance < -0.005 THEN 'negative'
+                    ELSE 'settled'
+                END
+            ) ORDER BY sm.name)
+            FROM summary_members sm
+        ), '[]'::jsonb)
+    ) AS data
+    FROM params p
+    CROSS JOIN summary_totals_with_rate st
+),
+today_meal AS (
+    SELECT COALESCE(SUM(mr.count) FILTER (WHERE m.is_active), 0) AS active,
+           COALESCE(SUM(mr.count), 0) AS all
+    FROM core_mealrecord mr
+    JOIN core_member m ON m.id = mr.member_id
+    CROSS JOIN params
+    WHERE mr.date = today
+),
+today_market AS (
+    SELECT COALESCE(SUM(i.price), 0) AS total
+    FROM core_shoppingitem i
+    JOIN core_shopping s ON s.id = i.shopping_id
+    CROSS JOIN params
+    WHERE s.date = today
+),
+upcoming AS (
+    SELECT d::date AS date
+    FROM params
+    CROSS JOIN generate_series(tomorrow, tomorrow + interval '2 days', interval '1 day') d
+),
+menu_data AS (
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+        'date', u.date::text,
+        'breakfast', COALESCE(dm.breakfast, ''),
+        'lunch', COALESCE(dm.lunch, ''),
+        'dinner', COALESCE(dm.dinner, '')
+    ) ORDER BY u.date), '[]'::jsonb) AS data
+    FROM upcoming u
+    LEFT JOIN core_dailymenu dm ON dm.date = u.date
+),
+plan_rows AS (
+    SELECT m.id, m.name,
+           COALESCE(p.breakfast, 0) AS breakfast,
+           COALESCE(p.lunch, 0) AS lunch,
+           COALESCE(p.dinner, 0) AS dinner,
+           p.count AS raw_count,
+           p.id IS NOT NULL
+               AND p.breakfast IS NULL
+               AND p.lunch IS NULL
+               AND p.dinner IS NULL AS legacy
+    FROM core_member m
+    LEFT JOIN core_mealplan p
+        ON p.member_id = m.id
+        AND p.date = (SELECT tomorrow FROM params)
+    WHERE m.is_active
+),
+plan_data AS (
+    SELECT jsonb_build_object(
+        'date', (SELECT tomorrow::text FROM params),
+        'entries', COALESCE(jsonb_agg(jsonb_build_object(
+            'member_id', id,
+            'name', name,
+            'breakfast', breakfast,
+            'lunch', lunch,
+            'dinner', dinner,
+            'count', CASE WHEN legacy THEN COALESCE(raw_count, 0)
+                          ELSE breakfast + lunch + dinner END,
+            'legacy_count', CASE WHEN legacy THEN COALESCE(raw_count, 0) ELSE 0 END
+        ) ORDER BY name), '[]'::jsonb),
+        'total', COALESCE(SUM(CASE WHEN legacy THEN COALESCE(raw_count, 0)
+                                  ELSE breakfast + lunch + dinner END), 0),
+        'meal_counts', jsonb_build_object(
+            'breakfast', COALESCE(SUM(breakfast), 0),
+            'lunch', COALESCE(SUM(lunch), 0),
+            'dinner', COALESCE(SUM(dinner), 0)
+        ),
+        'legacy_total', COALESCE(SUM(CASE WHEN legacy THEN COALESCE(raw_count, 0)
+                                          ELSE 0 END), 0)
+    ) AS data
+    FROM plan_rows
+),
+shoplist_data AS (
+    SELECT COALESCE(jsonb_agg(jsonb_build_object(
+        'id', i.id,
+        'name', i.name,
+        'quantity', i.quantity,
+        'done', i.done
+    ) ORDER BY i.done, i.id), '[]'::jsonb) AS data
+    FROM core_listitem i
+    CROSS JOIN params
+    WHERE i.date = tomorrow
+),
+global_manager AS (
+    SELECT id, name
+    FROM core_member
+    WHERE is_global_manager AND is_active
+    LIMIT 1
+),
+month_row AS (
+    SELECT m.is_finalized
+    FROM core_month m
+    CROSS JOIN params
+    WHERE m.year = current_year AND m.month = current_month
+),
+month_data AS (
+    SELECT jsonb_build_object(
+        'year', p.current_year,
+        'month', p.current_month,
+        'is_finalized', COALESCE(mr.is_finalized, false),
+        'manager_id', gm.id,
+        'manager_name', gm.name,
+        'can_manage', false
+    ) AS data
+    FROM params p
+    LEFT JOIN month_row mr ON true
+    LEFT JOIN global_manager gm ON true
+),
+dashboard_data AS (
+    SELECT jsonb_build_object(
+        'today', p.today::text,
+        'tomorrow', p.tomorrow::text,
+        'summary', sd.data,
+        'month', md.data,
+        'today_meals', tm.active,
+        'today_rate', CASE WHEN tm.all > 0 THEN tmk.total / tm.all ELSE 0 END,
+        'today_market', tmk.total,
+        'upcoming_menus', menu.data,
+        'plan', pd.data,
+        'shoplist', sl.data
+    ) AS data
+    FROM params p
+    CROSS JOIN summary_data sd
+    CROSS JOIN today_meal tm
+    CROSS JOIN today_market tmk
+    CROSS JOIN menu_data menu
+    CROSS JOIN plan_data pd
+    CROSS JOIN shoplist_data sl
+    CROSS JOIN month_data md
+)
+SELECT data::text FROM dashboard_data
+"""
+
+
+def dashboard_postgres(today, tomorrow, summary_year, summary_month):
+    get_month(today.year, today.month)
+    summary_start, summary_end = month_range(summary_year, summary_month)
+    params = [
+        today,
+        tomorrow,
+        summary_start,
+        summary_end,
+        summary_year,
+        summary_month,
+        today.year,
+        today.month,
+    ]
+    with connection.cursor() as cursor:
+        cursor.execute(DASHBOARD_SQL, params)
+        raw_data = cursor.fetchone()[0]
+    data = json.loads(raw_data)
+    data["shopper"] = schedule_payload(tomorrow)
+    return data
+
+
+def dashboard_orm(year: int | None = None, month: int | None = None, user=Depends(current_user)):
     today = timezone.localdate()
     tomorrow = today + dt.timedelta(days=1)
     summary_year = today.year if year is None else year
@@ -1210,3 +1448,14 @@ def dashboard(year: int | None = None, month: int | None = None, user=Depends(cu
                 today_meals=f(today_meals), today_rate=round(float(today_rate), 4),
                 today_market=money(today_market), upcoming_menus=upcoming_menus,
                 shopper=shopper, plan=plan, shoplist=shoplist)
+
+
+@app.get("/api/dashboard")
+def dashboard(year: int | None = None, month: int | None = None, user=Depends(current_user)):
+    today = timezone.localdate()
+    tomorrow = today + dt.timedelta(days=1)
+    summary_year = today.year if year is None else year
+    summary_month = today.month if month is None else month
+    if connection.vendor == "postgresql":
+        return dashboard_postgres(today, tomorrow, summary_year, summary_month)
+    return dashboard_orm(summary_year, summary_month, user)
