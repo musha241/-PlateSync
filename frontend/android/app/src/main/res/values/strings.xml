@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">PlateSync</string>
+    <string name="title_activity_main">PlateSync</string>
+    <string name="package_name">com.platesync.app</string>
+    <string name="custom_url_scheme">com.platesync.app</string>
+</resources>

@@ -1,0 +1,10 @@
+{
+  "appId": "com.platesync.app",
+  "appName": "PlateSync",
+  "webDir": "dist",
+  "server": {
+    "url": "https://platesync-deploy.vercel.app",
+    "cleartext": false,
+    "androidScheme": "https"
+  }
+}
