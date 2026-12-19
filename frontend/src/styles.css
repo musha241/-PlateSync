@@ -34,6 +34,13 @@ nav a:hover{background:rgba(255,255,255,.07)}nav a.active{background:rgba(255,25
 .monthinfo{margin:0;color:var(--dim)}
 .badge{margin-left:.6rem;padding:.1rem .5rem;border-radius:99px;font-size:.78rem}.badge.lock{background:#f3e3b0;color:#5c4300}
 .panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:1rem 1.1rem;margin-bottom:1rem}
+.audit-tabs{display:flex;gap:.5rem;margin-bottom:.75rem}
+.audit-tabs button{border-color:#b9c4bd;background:#fff}
+.audit-tabs button.active{border-color:var(--pine);background:var(--pine);color:#fff}
+.audit-panel{margin-bottom:0}
+.audit-table{min-width:850px}
+.audit-table td small{display:block;color:var(--dim);font-size:.72rem}
+.audit-details{display:block;max-width:360px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--dim);font-size:.72rem}
 .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:1rem;align-items:start}
 .cols .panel{margin-bottom:0}.wide{grid-column:1/-1}.wide-2{grid-column:span 2}
 @media(max-width:900px){.wide-2{grid-column:auto}}

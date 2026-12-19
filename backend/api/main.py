@@ -24,13 +24,13 @@ from django.db.models import F, Q, Sum
 from django.utils import timezone
 from django.utils.encoding import force_bytes, force_str
 from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
 
-from core.models import (AccountProfile, DailyMenu, Deposit, ListItem, MealPlan, MealRecord, Member,
-                         Month, Shopping, ShoppingItem, ShopSchedule)
+from core.models import (AccountProfile, AuditLog, DailyMenu, Deposit, ListItem, MealPlan, MealRecord,
+                         Member, Month, Shopping, ShoppingItem, ShopSchedule)
 
 D = Decimal
 app = FastAPI(title="PlateSync API")
@@ -291,6 +291,28 @@ def token_for(user):
     return jwt.encode({"sub": str(user.id), "exp": exp}, settings.SECRET_KEY, algorithm="HS256")
 
 
+def record_audit(actor, category, action, details=None, target="", request=None):
+    ip_address = None
+    user_agent = ""
+    if request:
+        forwarded_for = request.headers.get("x-forwarded-for", "")
+        ip_address = forwarded_for.split(",", 1)[0].strip() or (
+            request.client.host if request.client else None
+        )
+        user_agent = request.headers.get("user-agent", "")[:250]
+    AuditLog.objects.create(
+        actor=actor,
+        actor_username=actor.username if actor else "",
+        actor_name=(actor.first_name.strip() or actor.username) if actor else "",
+        category=category,
+        action=action,
+        target=target,
+        details=details or {},
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+
+
 def me_payload(user):
     mem = Member.objects.filter(user=user).first()
     profile, _ = AccountProfile.objects.get_or_create(user=user)
@@ -303,8 +325,34 @@ def me_payload(user):
                 can_manage_now=user.is_superuser or is_manager)
 
 
+@app.get("/api/admin/audit")
+def admin_audit(category: str | None = None, user=Depends(current_user)):
+    if not user.is_superuser:
+        raise HTTPException(403, "Only the admin can view audit history.")
+    if category not in (None, AuditLog.CATEGORY_LOGIN, AuditLog.CATEGORY_UPDATE):
+        raise HTTPException(400, "Unknown audit category.")
+    logs = AuditLog.objects.all()
+    if category:
+        logs = logs.filter(category=category)
+    return [
+        dict(
+            id=log.id,
+            category=log.category,
+            action=log.action,
+            target=log.target,
+            details=log.details,
+            actor_username=log.actor_username,
+            actor_name=log.actor_name,
+            ip_address=log.ip_address,
+            user_agent=log.user_agent,
+            created_at=log.created_at.isoformat(),
+        )
+        for log in logs.select_related("actor")[:200]
+    ]
+
+
 @app.post("/api/auth/signup")
-def signup(b: SignUp):
+def signup(b: SignUp, request: Request):
     name = b.name.strip()
     if not name:
         raise HTTPException(400, "Display name cannot be empty.")
@@ -321,15 +369,31 @@ def signup(b: SignUp):
         user.first_name = name
         user.save(update_fields=["first_name"])
         Member.objects.create(user=user, name=name)
+    record_audit(
+        user,
+        AuditLog.CATEGORY_LOGIN,
+        "signup",
+        details={"username": user.username},
+        target=user.username,
+        request=request,
+    )
     return dict(token=token_for(user), user=me_payload(user))
 
 
 @app.post("/api/auth/login")
-def login(b: Login):
+def login(b: Login, request: Request):
     user = User.objects.filter(username__iexact=b.username).first() or \
         User.objects.filter(email__iexact=b.username).first()
     if not user or not user.is_active or not user.check_password(b.password):
         raise HTTPException(401, "Wrong username/email or password.")
+    record_audit(
+        user,
+        AuditLog.CATEGORY_LOGIN,
+        "login",
+        details={"username": user.username},
+        target=user.username,
+        request=request,
+    )
     return dict(token=token_for(user), user=me_payload(user))
 
 
@@ -350,6 +414,7 @@ def change_password(b: PasswordChange, user=Depends(current_user)):
         raise HTTPException(400, " ".join(ex.messages))
     user.set_password(b.new_password)
     user.save(update_fields=["password"])
+    record_audit(user, AuditLog.CATEGORY_UPDATE, "change_password")
     return dict(detail="Password changed successfully.")
 
 
@@ -364,6 +429,13 @@ def change_username(b: UsernameChange, user=Depends(current_user)):
         raise HTTPException(409, "That username is already taken.")
     user.username = username
     user.save(update_fields=["username"])
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "change_username",
+        details={"username": username},
+        target=username,
+    )
     return dict(username=username, detail="Username updated successfully.")
 
 
@@ -378,6 +450,13 @@ def change_profile_name(b: ProfileNameChange, user=Depends(current_user)):
     if member:
         member.name = name
         member.save(update_fields=["name"])
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "change_name",
+        details={"name": name},
+        target=name,
+    )
     return dict(name=name, detail="Profile name updated successfully.")
 
 
@@ -387,6 +466,7 @@ def change_avatar(b: AvatarChange, user=Depends(current_user)):
     if b.avatar_data is None:
         profile.avatar_data = ""
         profile.save(update_fields=["avatar_data"])
+        record_audit(user, AuditLog.CATEGORY_UPDATE, "remove_avatar")
         return dict(avatar_url=None, detail="Profile picture removed.")
 
     match = re.fullmatch(r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)", b.avatar_data)
@@ -419,6 +499,7 @@ def change_avatar(b: AvatarChange, user=Depends(current_user)):
 
     profile.avatar_data = "data:image/webp;base64," + base64.b64encode(output.getvalue()).decode("ascii")
     profile.save(update_fields=["avatar_data"])
+    record_audit(user, AuditLog.CATEGORY_UPDATE, "update_avatar")
     return dict(avatar_url=profile.avatar_data, detail="Profile picture updated.")
 
 
@@ -462,6 +543,7 @@ def reset(b: Reset):
         raise HTTPException(400, " ".join(ex.messages))
     user.set_password(b.password)
     user.save()
+    record_audit(user, AuditLog.CATEGORY_UPDATE, "reset_password")
     return dict(detail="Password updated. You can sign in now.")
 
 
@@ -475,6 +557,7 @@ def reset_app_data(user=Depends(current_user)):
         Month.objects.all().delete()
         Member.objects.all().delete()
         User.objects.exclude(pk=user.pk).delete()
+    record_audit(user, AuditLog.CATEGORY_UPDATE, "reset_app_data")
     return dict(detail="App data reset. Your admin login was preserved.")
 
 
@@ -571,6 +654,12 @@ def provision_missing_credentials(user=Depends(current_user)):
             result = ensure_user_credentials(account)
             if result:
                 credentials.append(result)
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "provision_credentials",
+        details={"credentials_created": len(credentials)},
+    )
     return dict(credentials=credentials)
 
 
@@ -583,6 +672,13 @@ def add_member(b: MemberIn, user=Depends(current_user)):
     with transaction.atomic():
         member = Member.objects.create(name=name, phone=b.phone.strip())
         credentials = ensure_member_credentials(member)
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "add_member",
+        details={"member_id": member.id, "name": member.name, "phone": member.phone},
+        target=member.name,
+    )
     return dict(id=member.id, name=member.name, credentials=credentials)
 
 
@@ -601,6 +697,13 @@ def reset_member_password(mid: int, user=Depends(current_user)):
             member.user.set_password(password)
             member.user.save(update_fields=["password"])
             credentials = credential_result(member.user, password, member)
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "reset_member_password",
+        details={"member_id": member.id, "name": member.name},
+        target=member.name,
+    )
     return dict(credentials=credentials)
 
 
@@ -615,6 +718,13 @@ def remove_member(mid: int, user=Depends(current_user)):
         m.is_global_manager = False
         m.save(update_fields=["is_active", "is_global_manager"])
         Month.objects.filter(manager=m).update(manager=None)
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "remove_member",
+        details={"member_id": m.id, "name": m.name},
+        target=m.name,
+    )
     return dict(detail="removed")
 
 
@@ -661,6 +771,14 @@ def set_global_manager(b: ManagerIn, user=Depends(current_user)):
         if manager:
             manager.is_global_manager = True
             manager.save(update_fields=["is_global_manager"])
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "change_manager",
+        details={"member_id": manager.id if manager else None,
+                 "name": manager.name if manager else None},
+        target=manager.name if manager else "",
+    )
     return dict(member_id=manager.id if manager else None,
                 member_name=manager.name if manager else None)
 
@@ -675,6 +793,13 @@ def finalize(y: int, m: int, b: FinalizeIn, user=Depends(current_user)):
     require_admin_or_manager(user)
     mo.is_finalized = b.finalized
     mo.save()
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "finalize_month" if b.finalized else "reopen_month",
+        details={"year": y, "month": m},
+        target=f"{y}-{m:02d}",
+    )
     return month_info(mo, user)
 
 
@@ -708,6 +833,14 @@ def add_deposit(b: DepositIn, user=Depends(current_user)):
         raise HTTPException(404, "Member not found.")
     amt = b.amount if b.action == "add" else -b.amount
     d = Deposit.objects.create(member_id=b.member_id, amount=amt, note=b.note, date=day, created_by=user)
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "add_deposit",
+        details={"deposit_id": d.id, "member_id": b.member_id,
+                 "amount": str(amt), "action": b.action, "date": day.isoformat()},
+        target=str(b.member_id),
+    )
     return dict(id=d.id)
 
 
@@ -756,6 +889,13 @@ def meals_for_day(day: dt.date, user=Depends(current_user)):
 def save_meals(day: dt.date, b: Entries, user=Depends(current_user)):
     require_manage(user, day)
     save_entries(MealRecord, day, b.entries)
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "update_meals",
+        details={"date": day.isoformat(), "entries": len(b.entries)},
+        target=day.isoformat(),
+    )
     return meals_for_day(day, user)
 
 
@@ -827,6 +967,14 @@ def save_menu(day: dt.date, b: DailyMenuInput, user=Depends(current_user)):
         DailyMenu.objects.update_or_create(date=day, defaults=values)
     else:
         DailyMenu.objects.filter(date=day).delete()
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "update_menu",
+        details={"date": day.isoformat(), "breakfast": values["breakfast"],
+                 "lunch": values["lunch"], "dinner": values["dinner"]},
+        target=day.isoformat(),
+    )
     return daily_menu_payload(day, user)
 
 
@@ -834,6 +982,13 @@ def save_menu(day: dt.date, b: DailyMenuInput, user=Depends(current_user)):
 def save_plan(day: dt.date, b: PlanEntries, user=Depends(current_user)):
     require_manage(user, day)
     save_plan_entries(day, b.entries)
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "update_plan",
+        details={"date": day.isoformat(), "entries": len(b.entries)},
+        target=day.isoformat(),
+    )
     return plan_for_day(day, user)
 
 
@@ -913,6 +1068,15 @@ def save_my_plan(day: dt.date, b: MealChoices, user=Depends(current_user)):
         date=day,
         defaults={**requested, "count": D(sum(requested.values()))},
     )
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "update_my_plan",
+        details={"date": day.isoformat(), "member_id": member.id,
+                 "breakfast": requested["breakfast"], "lunch": requested["lunch"],
+                 "dinner": requested["dinner"]},
+        target=day.isoformat(),
+    )
     return my_plan_payload(day, member, user)
 
 
@@ -958,6 +1122,15 @@ def add_shopping(b: ShoppingIn, user=Depends(current_user)):
         ShoppingItem.objects.bulk_create(
             [ShoppingItem(shopping=sh, name=i.name.strip(), price=i.price) for i in b.items])
         refresh_future_schedules(b.date)
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "add_shopping",
+        details={"shopping_id": sh.id, "date": b.date.isoformat(),
+                 "items": len(b.items), "shopper_id": b.shopper_id,
+                 "second_shopper_id": b.second_shopper_id},
+        target=b.date.isoformat(),
+    )
     return dict(id=sh.id)
 
 
@@ -970,6 +1143,13 @@ def delete_shopping(sid: int, user=Depends(current_user)):
     with transaction.atomic():
         sh.delete()
         refresh_future_schedules(sh.date)
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "delete_shopping",
+        details={"shopping_id": sid, "date": sh.date.isoformat()},
+        target=sh.date.isoformat(),
+    )
     return dict(detail="deleted")
 
 
@@ -1083,6 +1263,13 @@ def set_schedule(day: dt.date, b: ScheduleIn, user=Depends(current_user)):
             raise HTTPException(400, "An unavailable member cannot be assigned.")
     schedule.second_member = second
     schedule.save(update_fields=["second_member"])
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "update_schedule",
+        details={"date": day.isoformat(), "second_member_id": b.second_member_id},
+        target=day.isoformat(),
+    )
     return schedule_payload(day)
 
 
@@ -1099,6 +1286,14 @@ def set_availability(day: dt.date, b: AvailabilityIn, user=Depends(current_user)
         schedule.unavailable_members.add(member)
     else:
         schedule.unavailable_members.remove(member)
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "update_schedule_availability",
+        details={"date": day.isoformat(), "member_id": b.member_id,
+                 "unavailable": b.unavailable},
+        target=day.isoformat(),
+    )
     return schedule_payload(day)
 
 
@@ -1126,7 +1321,16 @@ def get_list(day: dt.date, user=Depends(current_user)):
 @app.post("/api/shoplist/{day}")
 def add_list_item(day: dt.date, b: ListIn, user=Depends(current_user)):
     require_manage(user, day)
-    return li(ListItem.objects.create(date=day, name=b.name.strip(), quantity=b.quantity.strip()))
+    item = ListItem.objects.create(date=day, name=b.name.strip(), quantity=b.quantity.strip())
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "add_shoplist_item",
+        details={"item_id": item.id, "date": day.isoformat(), "name": item.name,
+                 "quantity": item.quantity},
+        target=day.isoformat(),
+    )
+    return li(item)
 
 
 @app.patch("/api/shoplist/item/{iid}")
@@ -1138,6 +1342,14 @@ def patch_list_item(iid: int, b: ListPatch, user=Depends(current_user)):
     for k, v in b.model_dump(exclude_none=True).items():
         setattr(it, k, v)
     it.save()
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "update_shoplist_item",
+        details={"item_id": iid, "date": it.date.isoformat(),
+                 "changes": b.model_dump(exclude_none=True)},
+        target=it.date.isoformat(),
+    )
     return li(it)
 
 
@@ -1147,7 +1359,16 @@ def delete_list_item(iid: int, user=Depends(current_user)):
     if not it:
         raise HTTPException(404, "Item not found.")
     require_manage(user, it.date)
+    item_date = it.date
+    item_name = it.name
     it.delete()
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "delete_shoplist_item",
+        details={"item_id": iid, "date": item_date.isoformat(), "name": item_name},
+        target=item_date.isoformat(),
+    )
     return dict(detail="deleted")
 
 
@@ -1323,6 +1544,101 @@ shoplist_data AS (
     CROSS JOIN params
     WHERE i.date = tomorrow
 ),
+primary_spending AS (
+    SELECT s.shopper_id AS member_id, SUM(i.price) AS total
+    FROM core_shopping s
+    JOIN core_shoppingitem i ON i.shopping_id = s.id
+    CROSS JOIN params
+    WHERE s.date < tomorrow AND s.shopper_id IS NOT NULL
+    GROUP BY s.shopper_id
+),
+secondary_spending AS (
+    SELECT s.second_shopper_id AS member_id, SUM(i.price) AS total
+    FROM core_shopping s
+    JOIN core_shoppingitem i ON i.shopping_id = s.id
+    CROSS JOIN params
+    WHERE s.date < tomorrow
+        AND s.second_shopper_id IS NOT NULL
+        AND s.second_shopper_id IS DISTINCT FROM s.shopper_id
+    GROUP BY s.second_shopper_id
+),
+spending AS (
+    SELECT member_id, SUM(total) AS total
+    FROM (
+        SELECT member_id, total FROM primary_spending
+        UNION ALL
+        SELECT member_id, total FROM secondary_spending
+    ) all_spending
+    GROUP BY member_id
+),
+schedule_row AS (
+    SELECT s.id, s.member_id, s.second_member_id
+    FROM core_shopschedule s
+    CROSS JOIN params
+    WHERE s.date = tomorrow
+),
+unavailable AS (
+    SELECT su.member_id
+    FROM core_shopschedule_unavailable_members su
+    JOIN schedule_row sr ON sr.id = su.shopschedule_id
+),
+schedule_suggestions AS (
+    SELECT m.id AS member_id, m.name, COALESCE(sp.total, 0) AS total
+    FROM core_member m
+    LEFT JOIN spending sp ON sp.member_id = m.id
+    WHERE m.is_active
+        AND m.id NOT IN (SELECT member_id FROM unavailable)
+),
+schedule_primary AS (
+    SELECT member_id
+    FROM schedule_suggestions
+    ORDER BY total, name, member_id
+    LIMIT 1
+),
+schedule_second AS (
+    SELECT CASE
+        WHEN sr.second_member_id IS NOT NULL
+            AND sr.second_member_id <> sp.member_id
+            AND sr.second_member_id NOT IN (SELECT member_id FROM unavailable)
+            AND sm.is_active
+        THEN sr.second_member_id
+        ELSE NULL
+    END AS member_id
+    FROM schedule_row sr
+    CROSS JOIN schedule_primary sp
+    LEFT JOIN core_member sm ON sm.id = sr.second_member_id
+),
+schedule_data AS (
+    SELECT jsonb_build_object(
+        'date', p.tomorrow::text,
+        'member_id', sp.member_id,
+        'name', pm.name,
+        'second_member_id', ss.member_id,
+        'second_name', sm.name,
+        'suggestions', COALESCE((
+            SELECT jsonb_agg(jsonb_build_object(
+                'member_id', ssuggestion.member_id,
+                'name', ssuggestion.name,
+                'total_spent', ssuggestion.total
+            ) ORDER BY ssuggestion.total, ssuggestion.name, ssuggestion.member_id)
+            FROM schedule_suggestions ssuggestion
+        ), '[]'::jsonb),
+        'unavailable', COALESCE((
+            SELECT jsonb_agg(jsonb_build_object(
+                'member_id', m.id,
+                'name', m.name
+            ) ORDER BY m.name)
+            FROM unavailable u
+            JOIN core_member m ON m.id = u.member_id
+            WHERE m.is_active
+        ), '[]'::jsonb)
+    ) AS data
+    FROM params p
+    LEFT JOIN schedule_primary sp ON true
+    LEFT JOIN core_member pm ON pm.id = sp.member_id
+    LEFT JOIN schedule_second ss ON true
+    LEFT JOIN core_member sm ON sm.id = ss.member_id
+),
 global_manager AS (
     SELECT id, name
     FROM core_member
@@ -1359,7 +1675,8 @@ dashboard_data AS (
         'today_market', tmk.total,
         'upcoming_menus', menu.data,
         'plan', pd.data,
-        'shoplist', sl.data
+        'shoplist', sl.data,
+        'shopper', sch.data
     ) AS data
     FROM params p
     CROSS JOIN summary_data sd
@@ -1368,6 +1685,7 @@ dashboard_data AS (
     CROSS JOIN menu_data menu
     CROSS JOIN plan_data pd
     CROSS JOIN shoplist_data sl
+    CROSS JOIN schedule_data sch
     CROSS JOIN month_data md
 )
 SELECT data::text FROM dashboard_data
@@ -1391,7 +1709,6 @@ def dashboard_postgres(today, tomorrow, summary_year, summary_month):
         cursor.execute(DASHBOARD_SQL, params)
         raw_data = cursor.fetchone()[0]
     data = json.loads(raw_data)
-    data["shopper"] = schedule_payload(tomorrow)
     return data
 
 

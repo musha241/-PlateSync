@@ -8,6 +8,38 @@ class AccountProfile(models.Model):
     avatar_data = models.TextField(blank=True)
 
 
+class AuditLog(models.Model):
+    CATEGORY_LOGIN = "login"
+    CATEGORY_UPDATE = "update"
+    CATEGORY_CHOICES = [
+        (CATEGORY_LOGIN, "User log"),
+        (CATEGORY_UPDATE, "Update history"),
+    ]
+
+    actor = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="audit_logs",
+    )
+    actor_username = models.CharField(max_length=150)
+    actor_name = models.CharField(max_length=150)
+    category = models.CharField(max_length=10, choices=CATEGORY_CHOICES)
+    action = models.CharField(max_length=50)
+    target = models.CharField(max_length=150, blank=True)
+    details = models.JSONField(default=dict)
+    ip_address = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.CharField(max_length=250, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["category", "-created_at"], name="audit_category_time_idx"),
+        ]
+
+
 class Member(models.Model):
     user = models.OneToOneField(User, null=True, blank=True, on_delete=models.SET_NULL, related_name="member")
     name = models.CharField(max_length=100)

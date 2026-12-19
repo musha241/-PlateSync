@@ -12,6 +12,7 @@ import Market from "./pages/Market.jsx";
 import Planner from "./pages/Planner.jsx";
 import Reports from "./pages/Reports.jsx";
 import Profile from "./pages/Profile.jsx";
+import AdminAudit from "./pages/AdminAudit.jsx";
 
 const NAV = [
   ["/", "Dashboard"], ["/members", "Members"], ["/deposits", "Deposits"], ["/meals", "Meals"],
@@ -63,13 +64,14 @@ export default function App() {
   const selectedInfo = info?.year === ym.year && info?.month === ym.month ? info : null;
   const canManage = user.is_admin || user.is_manager;
   const mval = `${ym.year}-${String(ym.month).padStart(2, "0")}`;
-  const onProfilePage = location.pathname === "/profile";
+  const onStandalonePage = location.pathname === "/profile" || location.pathname === "/audit";
+  const navItems = user.is_admin ? [...NAV, ["/audit", "User log & history"]] : NAV;
   return (
     <Ctx.Provider value={{ user, ym, info: selectedInfo, canManage, loadInfo }}>
       <div className="shell">
         <aside className="side">
           <h1 className="brand"><NavLink to="/" className="brand-link"><img className="brand-logo" src="/platesync-logo-on-dark.png" alt="PlateSync dashboard" /></NavLink></h1>
-          <nav>{NAV.map(([to, label]) => <NavLink key={to} to={to} end={to === "/"}>{label}</NavLink>)}</nav>
+          <nav>{navItems.map(([to, label]) => <NavLink key={to} to={to} end={to === "/"}>{label}</NavLink>)}</nav>
           <div className="who">
             <div className="who-avatar">
               {user.avatar_url
@@ -90,7 +92,7 @@ export default function App() {
           </div>
         </aside>
         <main className="main">
-          {!onProfilePage && <header className="bar">
+          {!onStandalonePage && <header className="bar">
               <label>Month
                 <input type="month" value={mval} onChange={(e) => {
                   const [y, m] = e.target.value.split("-").map(Number);
@@ -113,6 +115,7 @@ export default function App() {
             <Route path="/planner" element={<Planner />} />
             <Route path="/reports" element={<Reports />} />
             <Route path="/profile" element={<Profile user={user} onUserUpdate={setUser} onReset={resetAppData} resetting={resetting} />} />
+            <Route path="/audit" element={user.is_admin ? <AdminAudit /> : <Navigate to="/" />} />
             <Route path="*" element={<Navigate to="/" />} />
           </Routes>
           <Copyright className="app-copyright" />

@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 import api.main as api
 from core.models import (
     AccountProfile,
+    AuditLog,
     DailyMenu,
     Deposit,
     MealPlan,
@@ -225,6 +226,66 @@ class PerformanceOptimizationTests(TransactionTestCase):
         result = api.dashboard(year=2025, month=12, user=user)
 
         self.assertEqual((result["summary"]["year"], result["summary"]["month"]), (2025, 12))
+
+
+class AdminAuditTests(TransactionTestCase):
+    def setUp(self):
+        self.admin = User.objects.create_superuser(
+            username="audit-admin",
+            email="audit-admin@example.test",
+            password="test-pass",
+        )
+        self.member = User.objects.create_user(
+            username="audit-member",
+            email="audit-member@example.test",
+            password="test-pass",
+        )
+        self.client = TestClient(api.app)
+
+    def auth_headers(self, user):
+        return {"Authorization": f"Bearer {api.token_for(user)}"}
+
+    def test_admin_can_filter_login_and_update_history(self):
+        AuditLog.objects.create(
+            actor=self.admin,
+            actor_username=self.admin.username,
+            actor_name="Audit Admin",
+            category=AuditLog.CATEGORY_LOGIN,
+            action="login",
+            target=self.admin.username,
+        )
+        AuditLog.objects.create(
+            actor=self.member,
+            actor_username=self.member.username,
+            actor_name="Audit Member",
+            category=AuditLog.CATEGORY_UPDATE,
+            action="update_meals",
+            target="2026-01-01",
+            details={"entries": 2},
+        )
+
+        login_response = self.client.get(
+            "/api/admin/audit?category=login",
+            headers=self.auth_headers(self.admin),
+        )
+        update_response = self.client.get(
+            "/api/admin/audit?category=update",
+            headers=self.auth_headers(self.admin),
+        )
+
+        self.assertEqual(login_response.status_code, 200)
+        self.assertEqual([log["action"] for log in login_response.json()], ["login"])
+        self.assertEqual(update_response.status_code, 200)
+        self.assertEqual([log["action"] for log in update_response.json()], ["update_meals"])
+        self.assertEqual(update_response.json()[0]["details"], {"entries": 2})
+
+    def test_regular_user_cannot_view_audit_history(self):
+        response = self.client.get(
+            "/api/admin/audit",
+            headers=self.auth_headers(self.member),
+        )
+
+        self.assertEqual(response.status_code, 403)
 
 
 class PasswordResetSecurityTests(TransactionTestCase):
