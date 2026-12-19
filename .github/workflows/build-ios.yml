@@ -1,0 +1,61 @@
+name: Build unsigned iOS app
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Select Xcode
+        run: sudo xcode-select -s /Applications/Xcode_16.4.app
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build and sync iOS
+        run: npm run ios:sync
+
+      - name: Install CocoaPods dependencies
+        run: cd ios/App && pod install
+
+      - name: Archive unsigned iPhone app
+        run: |
+          cd ios/App
+          xcodebuild \
+            -workspace App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/PlateSync.xcarchive \
+            archive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Package unsigned IPA
+        run: |
+          cd ios/App
+          mkdir -p build/ipa/Payload
+          cp -R build/PlateSync.xcarchive/Products/Applications/App.app build/ipa/Payload/App.app
+          cd build/ipa
+          zip -r ../PlateSync-unsigned.ipa Payload
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: PlateSync-unsigned-iPhone
+          path: frontend/ios/App/build/PlateSync-unsigned.ipa
+          if-no-files-found: error

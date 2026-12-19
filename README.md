@@ -80,6 +80,14 @@ Dashboard and meal updates use fewer database round trips, and date-filtered tab
 have indexes for common reads. The free Render tier can still sleep between requests;
 a cold start may take 50 seconds or more. The local SQLite database is not copied to
 Supabase; only the schema is created by migrations.
+
+### iPhone app
+
+The `frontend/ios` directory contains a Capacitor iOS project that loads the
+production PlateSync web app. A GitHub Actions workflow builds an unsigned iPhone
+IPA on macOS. The artifact can be signed and installed with an Apple Developer
+account, AltStore, or Sideloadly. The repository does not contain Apple signing
+certificates or provisioning profiles.
 # -PlateSync
 # -PlateSync
 # -PlateSync

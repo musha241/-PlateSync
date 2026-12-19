@@ -8,12 +8,15 @@
     "build": "vite build",
     "preview": "vite preview",
     "android:sync": "npm run build && cap sync android",
-    "android:debug": "npm run android:sync && cd android && ./gradlew assembleDebug"
+    "android:debug": "npm run android:sync && cd android && ./gradlew assembleDebug",
+    "ios:sync": "npm run build && cap sync ios",
+    "ios:unsigned": "npm run ios:sync && cd ios/App && pod install && xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -archivePath build/PlateSync.xcarchive archive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO && mkdir -p build/ipa/Payload && cp -R build/PlateSync.xcarchive/Products/Applications/App.app build/ipa/Payload/App.app && cd build/ipa && zip -r ../PlateSync-unsigned.ipa Payload"
   },
   "dependencies": {
     "@capacitor/android": "^7.6.11",
     "@capacitor/cli": "^7.6.11",
     "@capacitor/core": "^7.6.11",
+    "@capacitor/ios": "^7.6.11",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router-dom": "^6.26.0"
