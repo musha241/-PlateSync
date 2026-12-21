@@ -20,7 +20,7 @@ from django.contrib.auth.tokens import default_token_generator
 from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
 from django.db import connection, transaction
-from django.db.models import F, Q, Sum
+from django.db.models import Case, F, IntegerField, Q, Sum, Value, When
 from django.utils import timezone
 from django.utils.encoding import force_bytes, force_str
 from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
@@ -314,13 +314,13 @@ def record_audit(actor, category, action, details=None, target="", request=None)
 
 
 def me_payload(user):
-    mem = Member.objects.filter(user=user).first()
-    profile, _ = AccountProfile.objects.get_or_create(user=user)
-    is_manager = is_global_manager(user)
+    member = Member.objects.filter(user=user).values("id", "name", "is_global_manager").first()
+    avatar_data = AccountProfile.objects.filter(user=user).values_list("avatar_data", flat=True).first()
+    is_manager = bool(member and member["is_global_manager"])
     return dict(id=user.id, username=user.username, email=user.email, is_admin=user.is_superuser,
-                member_id=mem.id if mem else None,
-                name=user.first_name.strip() or (mem.name if mem else user.username),
-                avatar_url=profile.avatar_data or None,
+                member_id=member["id"] if member else None,
+                name=user.first_name.strip() or (member["name"] if member else user.username),
+                avatar_url=avatar_data or None,
                 is_manager=is_manager,
                 can_manage_now=user.is_superuser or is_manager)
 
@@ -382,8 +382,15 @@ def signup(b: SignUp, request: Request):
 
 @app.post("/api/auth/login")
 def login(b: Login, request: Request):
-    user = User.objects.filter(username__iexact=b.username).first() or \
-        User.objects.filter(email__iexact=b.username).first()
+    user = User.objects.annotate(
+        username_match=Case(
+            When(username__iexact=b.username, then=Value(1)),
+            default=Value(0),
+            output_field=IntegerField(),
+        )
+    ).filter(
+        Q(username__iexact=b.username) | Q(email__iexact=b.username)
+    ).order_by("-username_match").first()
     if not user or not user.is_active or not user.check_password(b.password):
         raise HTTPException(401, "Wrong username/email or password.")
     record_audit(
@@ -567,6 +574,11 @@ class MemberIn(BaseModel):
     phone: str = ""
 
 
+class MemberUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    phone: str = ""
+
+
 def new_login_id(prefix, exclude_user_id=None):
     base = prefix
     suffix = 1
@@ -680,6 +692,31 @@ def add_member(b: MemberIn, user=Depends(current_user)):
         target=member.name,
     )
     return dict(id=member.id, name=member.name, credentials=credentials)
+
+
+@app.patch("/api/members/{mid}")
+def update_member(mid: int, b: MemberUpdate, user=Depends(current_user)):
+    require_admin_or_manager(user)
+    member = Member.objects.filter(id=mid, is_active=True).select_related("user").first()
+    if not member:
+        raise HTTPException(404, "Active member not found.")
+    name = b.name.strip()
+    if not name:
+        raise HTTPException(400, "Member name cannot be empty.")
+    member.name = name
+    member.phone = b.phone.strip()
+    member.save(update_fields=["name", "phone"])
+    if member.user_id and member.user.first_name != name:
+        member.user.first_name = name
+        member.user.save(update_fields=["first_name"])
+    record_audit(
+        user,
+        AuditLog.CATEGORY_UPDATE,
+        "update_member",
+        details={"member_id": member.id, "name": member.name, "phone": member.phone},
+        target=member.name,
+    )
+    return dict(id=member.id, name=member.name, phone=member.phone)
 
 
 @app.post("/api/members/{mid}/reset-password")
@@ -856,7 +893,6 @@ class Entries(BaseModel):
 
 class PlanEntry(BaseModel):
     member_id: int
-    breakfast: int = Field(ge=0, le=20, strict=True)
     lunch: int = Field(ge=0, le=20, strict=True)
     dinner: int = Field(ge=0, le=20, strict=True)
 
@@ -868,13 +904,11 @@ class PlanEntries(BaseModel):
 class MealChoices(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    breakfast: int = Field(ge=0, le=20, strict=True)
     lunch: int = Field(ge=0, le=20, strict=True)
     dinner: int = Field(ge=0, le=20, strict=True)
 
 
 class DailyMenuInput(BaseModel):
-    breakfast: str = Field(default="", max_length=500)
     lunch: str = Field(default="", max_length=500)
     dinner: str = Field(default="", max_length=500)
 
@@ -925,17 +959,17 @@ def plan_for_day(day: dt.date, user=Depends(current_user)):
     rows = []
     for member in Member.objects.filter(is_active=True).order_by("name"):
         plan = plans.get(member.id)
-        legacy = bool(plan and all(getattr(plan, meal) is None for meal in ("breakfast", "lunch", "dinner")))
+        legacy = bool(plan and all(getattr(plan, meal) is None for meal in ("lunch", "dinner")))
         choices = {
             meal: getattr(plan, meal) if plan and getattr(plan, meal) is not None else 0
-            for meal in ("breakfast", "lunch", "dinner")
+            for meal in ("lunch", "dinner")
         }
         count = f(plan.count) if legacy else sum(choices.values())
         rows.append(dict(member_id=member.id, name=member.name, **choices, count=count,
                          legacy_count=f(plan.count) if legacy else 0))
     meal_counts = {
         meal: sum(row[meal] for row in rows)
-        for meal in ("breakfast", "lunch", "dinner")
+        for meal in ("lunch", "dinner")
     }
     return dict(date=day.isoformat(), entries=rows, total=sum(r["count"] for r in rows),
                 meal_counts=meal_counts,
@@ -947,7 +981,6 @@ def daily_menu_payload(day, user):
     can_edit = user.is_superuser or is_global_manager(user)
     return dict(
         date=day.isoformat(),
-        breakfast=menu.breakfast if menu else "",
         lunch=menu.lunch if menu else "",
         dinner=menu.dinner if menu else "",
         can_edit=can_edit,
@@ -962,7 +995,7 @@ def menu_for_day(day: dt.date, user=Depends(current_user)):
 @app.put("/api/menu/{day}")
 def save_menu(day: dt.date, b: DailyMenuInput, user=Depends(current_user)):
     require_manage(user, day)
-    values = {meal: getattr(b, meal).strip() for meal in ("breakfast", "lunch", "dinner")}
+    values = {meal: getattr(b, meal).strip() for meal in ("lunch", "dinner")}
     if any(values.values()):
         DailyMenu.objects.update_or_create(date=day, defaults=values)
     else:
@@ -971,8 +1004,7 @@ def save_menu(day: dt.date, b: DailyMenuInput, user=Depends(current_user)):
         user,
         AuditLog.CATEGORY_UPDATE,
         "update_menu",
-        details={"date": day.isoformat(), "breakfast": values["breakfast"],
-                 "lunch": values["lunch"], "dinner": values["dinner"]},
+        details={"date": day.isoformat(), "lunch": values["lunch"], "dinner": values["dinner"]},
         target=day.isoformat(),
     )
     return daily_menu_payload(day, user)
@@ -994,11 +1026,8 @@ def save_plan(day: dt.date, b: PlanEntries, user=Depends(current_user)):
 
 def meal_cutoffs(day):
     tz = timezone.get_current_timezone()
-    breakfast = timezone.make_aware(
-        dt.datetime.combine(day - dt.timedelta(days=1), dt.time(22)), tz)
     lunch_dinner = timezone.make_aware(dt.datetime.combine(day, dt.time(15)), tz)
     return {
-        "breakfast": breakfast,
         "lunch": lunch_dinner,
         "dinner": lunch_dinner,
     }
@@ -1013,7 +1042,7 @@ def my_plan_payload(day, member, user):
     month_open = not month or not month.is_finalized or manager_override
     choices = {
         meal: getattr(plan, meal) if plan and getattr(plan, meal) is not None else 0
-        for meal in ("breakfast", "lunch", "dinner")
+        for meal in ("lunch", "dinner")
     }
     return dict(
         date=day.isoformat(),
@@ -1025,7 +1054,7 @@ def my_plan_payload(day, member, user):
         },
         deadlines={meal: cutoff.isoformat() for meal, cutoff in cutoffs.items()},
         legacy_count=f(plan.count) if plan and all(
-            getattr(plan, meal) is None for meal in ("breakfast", "lunch", "dinner")) else 0,
+            getattr(plan, meal) is None for meal in ("lunch", "dinner")) else 0,
     )
 
 
@@ -1048,7 +1077,7 @@ def save_my_plan(day: dt.date, b: MealChoices, user=Depends(current_user)):
     plan = MealPlan.objects.filter(member=member, date=day).first()
     previous = {
         meal: getattr(plan, meal) if plan and getattr(plan, meal) is not None else 0
-        for meal in ("breakfast", "lunch", "dinner")
+        for meal in ("lunch", "dinner")
     }
     requested = b.model_dump()
     now = timezone.localtime()
@@ -1060,7 +1089,7 @@ def save_my_plan(day: dt.date, b: MealChoices, user=Depends(current_user)):
     if locked_changes:
         names = ", ".join(meal.capitalize() for meal in locked_changes)
         raise HTTPException(403, f"The deadline has passed for: {names}.")
-    legacy = bool(plan and all(getattr(plan, meal) is None for meal in ("breakfast", "lunch", "dinner")))
+    legacy = bool(plan and all(getattr(plan, meal) is None for meal in ("lunch", "dinner")))
     if legacy and any(now >= cutoff for cutoff in cutoffs.values()) and requested == previous:
         return my_plan_payload(day, member, user)
     MealPlan.objects.update_or_create(
@@ -1073,8 +1102,7 @@ def save_my_plan(day: dt.date, b: MealChoices, user=Depends(current_user)):
         AuditLog.CATEGORY_UPDATE,
         "update_my_plan",
         details={"date": day.isoformat(), "member_id": member.id,
-                 "breakfast": requested["breakfast"], "lunch": requested["lunch"],
-                 "dinner": requested["dinner"]},
+                 "lunch": requested["lunch"], "dinner": requested["dinner"]},
         target=day.isoformat(),
     )
     return my_plan_payload(day, member, user)
@@ -1477,29 +1505,20 @@ today_market AS (
     CROSS JOIN params
     WHERE s.date = today
 ),
-upcoming AS (
-    SELECT d::date AS date
-    FROM params
-    CROSS JOIN generate_series(tomorrow, tomorrow + interval '2 days', interval '1 day') d
-),
-menu_data AS (
-    SELECT COALESCE(jsonb_agg(jsonb_build_object(
-        'date', u.date::text,
-        'breakfast', COALESCE(dm.breakfast, ''),
+tomorrow_menu_data AS (
+    SELECT jsonb_build_object(
         'lunch', COALESCE(dm.lunch, ''),
         'dinner', COALESCE(dm.dinner, '')
-    ) ORDER BY u.date), '[]'::jsonb) AS data
-    FROM upcoming u
-    LEFT JOIN core_dailymenu dm ON dm.date = u.date
+    ) AS data
+    FROM params p
+    LEFT JOIN core_dailymenu dm ON dm.date = p.tomorrow
 ),
 plan_rows AS (
     SELECT m.id, m.name,
-           COALESCE(p.breakfast, 0) AS breakfast,
            COALESCE(p.lunch, 0) AS lunch,
            COALESCE(p.dinner, 0) AS dinner,
            p.count AS raw_count,
            p.id IS NOT NULL
-               AND p.breakfast IS NULL
                AND p.lunch IS NULL
                AND p.dinner IS NULL AS legacy
     FROM core_member m
@@ -1514,17 +1533,15 @@ plan_data AS (
         'entries', COALESCE(jsonb_agg(jsonb_build_object(
             'member_id', id,
             'name', name,
-            'breakfast', breakfast,
             'lunch', lunch,
             'dinner', dinner,
             'count', CASE WHEN legacy THEN COALESCE(raw_count, 0)
-                          ELSE breakfast + lunch + dinner END,
+                          ELSE lunch + dinner END,
             'legacy_count', CASE WHEN legacy THEN COALESCE(raw_count, 0) ELSE 0 END
         ) ORDER BY name), '[]'::jsonb),
         'total', COALESCE(SUM(CASE WHEN legacy THEN COALESCE(raw_count, 0)
-                                  ELSE breakfast + lunch + dinner END), 0),
+                                  ELSE lunch + dinner END), 0),
         'meal_counts', jsonb_build_object(
-            'breakfast', COALESCE(SUM(breakfast), 0),
             'lunch', COALESCE(SUM(lunch), 0),
             'dinner', COALESCE(SUM(dinner), 0)
         ),
@@ -1673,7 +1690,7 @@ dashboard_data AS (
         'today_meals', tm.active,
         'today_rate', CASE WHEN tm.all > 0 THEN tmk.total / tm.all ELSE 0 END,
         'today_market', tmk.total,
-        'upcoming_menus', menu.data,
+        'tomorrow_menu', menu.data,
         'plan', pd.data,
         'shoplist', sl.data,
         'shopper', sch.data
@@ -1682,7 +1699,7 @@ dashboard_data AS (
     CROSS JOIN summary_data sd
     CROSS JOIN today_meal tm
     CROSS JOIN today_market tmk
-    CROSS JOIN menu_data menu
+    CROSS JOIN tomorrow_menu_data menu
     CROSS JOIN plan_data pd
     CROSS JOIN shoplist_data sl
     CROSS JOIN schedule_data sch
@@ -1730,10 +1747,8 @@ def dashboard_orm(year: int | None = None, month: int | None = None, user=Depend
                 total=Sum("price"),
             )["total"] or D(0)
         )
-        menus_future = pool.submit(
-            lambda: list(DailyMenu.objects.filter(date__in=[
-                today + dt.timedelta(days=offset) for offset in range(1, 4)
-            ]))
+        menu_future = pool.submit(
+            lambda: DailyMenu.objects.filter(date=tomorrow).first()
         )
         plan_future = pool.submit(plan_for_day, tomorrow, user)
         list_future = pool.submit(get_list, tomorrow, user)
@@ -1741,7 +1756,7 @@ def dashboard_orm(year: int | None = None, month: int | None = None, user=Depend
         s = summary_future.result()
         meal_totals = meal_totals_future.result()
         today_market = market_future.result()
-        menus = {menu.date: menu for menu in menus_future.result()}
+        tomorrow_menu = menu_future.result()
         plan = plan_future.result()
         shoplist = list_future.result()
 
@@ -1749,21 +1764,15 @@ def dashboard_orm(year: int | None = None, month: int | None = None, user=Depend
     shopper = schedule_payload(tomorrow)
     today_meals = meal_totals["active"] or D(0)
     rate_meals = meal_totals["all"] or D(0)
-    upcoming_dates = [today + dt.timedelta(days=offset) for offset in range(1, 4)]
-    upcoming_menus = [
-        dict(
-            date=day.isoformat(),
-            breakfast=menus[day].breakfast if day in menus else "",
-            lunch=menus[day].lunch if day in menus else "",
-            dinner=menus[day].dinner if day in menus else "",
-        )
-        for day in upcoming_dates
-    ]
     today_rate = today_market / rate_meals if rate_meals else D(0)
     return dict(today=today.isoformat(), tomorrow=tomorrow.isoformat(), summary=s,
                 month=month,
                 today_meals=f(today_meals), today_rate=round(float(today_rate), 4),
-                today_market=money(today_market), upcoming_menus=upcoming_menus,
+                today_market=money(today_market),
+                tomorrow_menu=dict(
+                    lunch=tomorrow_menu.lunch if tomorrow_menu else "",
+                    dinner=tomorrow_menu.dinner if tomorrow_menu else "",
+                ),
                 shopper=shopper, plan=plan, shoplist=shoplist)
 
 
@@ -1771,6 +1780,8 @@ def dashboard_orm(year: int | None = None, month: int | None = None, user=Depend
 def dashboard(year: int | None = None, month: int | None = None, user=Depends(current_user)):
     today = timezone.localdate()
     tomorrow = today + dt.timedelta(days=1)
+    if (year is None) != (month is None):
+        raise HTTPException(400, "Year and month must be provided together.")
     summary_year = today.year if year is None else year
     summary_month = today.month if month is None else month
     if connection.vendor == "postgresql":

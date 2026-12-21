@@ -47,19 +47,16 @@ nav a:hover{background:rgba(255,255,255,.07)}nav a.active{background:rgba(255,25
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:1rem;margin-bottom:1rem}
 .stat{background:var(--surface);border:1px solid var(--line);border-top:3px solid var(--pine);border-radius:var(--r);padding:.8rem 1rem;display:flex;flex-direction:column}
 .stat-label{color:var(--dim);font-size:.85rem}.stat-value{font-size:1.5rem;font-weight:700;font-variant-numeric:tabular-nums}.stat-hint{font-size:.78rem;color:var(--dim)}
-.expected-meal-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.65rem}
+.expected-meal-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem}
 .expected-meal-card{min-width:0;padding:.75rem;border:1px solid var(--meal-border);border-radius:9px;background:var(--meal-bg)}
-.expected-meal-breakfast,.meal-menu-breakfast{--meal-bg:#fff7e8;--meal-border:#f0dfb8;--meal-ink:#77571b}
 .expected-meal-lunch,.meal-menu-lunch{--meal-bg:#eef7ff;--meal-border:#cfe4f4;--meal-ink:#275f83}
 .expected-meal-dinner,.meal-menu-dinner{--meal-bg:#f5f0ff;--meal-border:#ded2f6;--meal-ink:#63428e}
 .expected-meal-title{display:flex;justify-content:space-between;align-items:center;gap:.4rem;color:var(--meal-ink)}
 .expected-meal-title span{padding:.12rem .45rem;border-radius:999px;background:rgba(255,255,255,.75);font-size:.72rem;font-weight:700;white-space:nowrap}
 .expected-meal-card p{margin:.35rem 0 0;color:var(--dim);font-size:.8rem;overflow-wrap:anywhere;white-space:pre-line}
 .legacy-meal-hint{margin-bottom:0}
-.upcoming-meals-table td:first-child{min-width:190px}
-.menu-dish{min-width:140px;white-space:pre-line}
 .meal-menu-editor{margin-top:1rem}
-.meal-menu-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem}
+.meal-menu-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem}
 .meal-menu-fields label{margin:0}
 .meal-menu-fields textarea{width:100%;min-height:84px;resize:vertical;font:inherit;color:var(--ink);padding:.5rem .6rem;border:1px solid #b9c4bd;border-radius:var(--r)}
 .meal-menu-fields textarea:focus-visible{outline:2px solid var(--gold);outline-offset:1px}

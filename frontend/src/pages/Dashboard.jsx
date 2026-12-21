@@ -27,8 +27,8 @@ export default function Dashboard() {
     weekday: "long", year: "numeric", month: "long", day: "numeric",
   });
   const tomorrowLabel = dateLabel(d.tomorrow);
-  const mealLabels = [["breakfast", "Breakfast"], ["lunch", "Lunch"], ["dinner", "Dinner"]];
-  const tomorrowMenu = d.upcoming_menus[0];
+  const mealLabels = [["lunch", "Lunch"], ["dinner", "Dinner"]];
+  const tomorrowMenu = d.tomorrow_menu;
   const legacyMealsTomorrow = d.plan.legacy_total;
   return (
     <>
@@ -64,22 +64,8 @@ export default function Dashboard() {
             ))}
           </div>
           {legacyMealsTomorrow > 0 && <p className="hint legacy-meal-hint">
-            {legacyMealsTomorrow} meal(s) from older plans have no breakfast/lunch/dinner breakdown.
+            {legacyMealsTomorrow} meal(s) from older plans have no lunch/dinner breakdown.
           </p>}
-        </section>
-        <section className="panel wide">
-          <h3>Upcoming 3 days' meal dishes</h3>
-          <div className="scroll">
-            <table className="upcoming-meals-table">
-              <thead><tr><th>Date</th>{mealLabels.map(([, title]) => <th key={title}>{title}</th>)}</tr></thead>
-              <tbody>{d.upcoming_menus.map((day) => (
-                <tr key={day.date}>
-                  <td>{dateLabel(day.date)}</td>
-                  {mealLabels.map(([meal]) => <td key={meal} className="menu-dish">{day[meal] || "—"}</td>)}
-                </tr>
-              ))}</tbody>
-            </table>
-          </div>
         </section>
         <section className="panel">
           <h3>Today</h3>
