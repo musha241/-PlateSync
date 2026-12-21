@@ -3,7 +3,7 @@ import { addDays, api, iso } from "../api.js";
 import { useApp } from "../ctx.js";
 import { Empty, Msg } from "../ui.jsx";
 
-const MEALS = [["breakfast", "Breakfast"], ["lunch", "Lunch"], ["dinner", "Dinner"]];
+const MEALS = [["lunch", "Lunch"], ["dinner", "Dinner"]];
 
 export default function Planner() {
   const { canManage, user } = useApp();
@@ -51,7 +51,6 @@ export default function Planner() {
         body: {
           entries: entries.filter((e) => dirtyPlanIds.includes(e.member_id)).map((e) => ({
             member_id: e.member_id,
-            breakfast: Number(e.breakfast),
             lunch: Number(e.lunch),
             dinner: Number(e.dinner),
           })),
@@ -117,7 +116,7 @@ export default function Planner() {
       <Msg {...msg} />
       {user.member_id && <section className="panel">
         <h3>Your meal choices</h3>
-        <p className="hint">Choose 0–20 servings for each meal. Breakfast closes at 10:00 PM the previous night; lunch and dinner close at 3:00 PM on the selected date.</p>
+        <p className="hint">Choose 0–20 servings for lunch and dinner. Choices close at 3:00 PM on the selected date.</p>
         {myPlan && <>
           <div className="row">
             {MEALS.map(([field, label]) => (

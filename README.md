@@ -1,7 +1,7 @@
 # PlateSync
 
-Local-only meal management app: React/Vite frontend, FastAPI/Django backend, and SQLite at
-`backend/db.sqlite3`.
+Meal management app with a React/Vite frontend and a FastAPI API backed by Django ORM.
+SQLite is used locally by default; production can use Supabase PostgreSQL.
 
 ## Run locally
 
@@ -29,6 +29,44 @@ npm run dev -- --host 127.0.0.1
 ```
 
 Open <http://127.0.0.1:5173>. API docs: <http://127.0.0.1:8000/docs>.
+
+## Production deployment
+
+Supabase provides the PostgreSQL database for this app; it does not run the existing
+Python API or serve the Vite frontend. Deploy the API and frontend on application
+hosting services, and configure the API to connect to the Supabase database.
+
+### API service (Render)
+
+Create a Render Web Service from this repository using the included `render.yaml`.
+It uses the free instance tier. Configure these values in Render's environment
+settings; do not commit them:
+
+- `DATABASE_URL`: Supabase PostgreSQL connection URI. Use the session pooler for a
+  long-running API service if direct database connectivity is unavailable. The URI
+  must use `postgresql://` or `postgres://`; SSL is required by default. Enter it
+  directly in Render's secret environment settings.
+- `PLATESYNC_SECRET_KEY`: Render generates a private value when creating the service.
+- `ALLOWED_HOSTS`: the Render API hostname, without `https://`.
+- `CORS_ALLOWED_ORIGINS`: the Vercel frontend origin, including `https://`.
+
+Render installs `backend/requirements.txt` and runs Django migrations at service
+startup before launching the API. This creates the schema in the Supabase database;
+it does not copy records from the local SQLite database.
+
+Set `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, and
+`DEFAULT_FROM_EMAIL` on the API host to enable production password-reset emails.
+
+### Frontend (Vercel)
+
+Import this repository in Vercel, set the Root Directory to `frontend`, and use
+`npm run build` with `dist` as the output directory. Set `VITE_API_BASE_URL` in the
+Vercel project environment to the Render API origin followed by `/api` (for example,
+`https://platesync-api.onrender.com/api`). Redeploy after setting or changing it.
+Use the Vercel production origin as `CORS_ALLOWED_ORIGINS` in Render.
+
+The free Render tier may sleep between requests. The local SQLite database is not
+copied to Supabase; only the schema is created by migrations.
 # -PlateSync
 # -PlateSync
 # -PlateSync

@@ -29,7 +29,9 @@ class ProductionSettingsTests(SimpleTestCase):
             [
                 sys.executable,
                 "-c",
-                "import config.settings as settings; print(settings.DATABASES['default']['ENGINE'])",
+                "import config.settings as settings; "
+                "print(settings.DATABASES['default']['ENGINE']); "
+                "print(settings.DATABASES['default'].get('OPTIONS', {}).get('sslmode', ''))",
             ],
             cwd=os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
             env=env,
@@ -61,25 +63,49 @@ class ProductionSettingsTests(SimpleTestCase):
             DEBUG="false",
             PLATESYNC_SECRET_KEY="s" * 32,
             ALLOWED_HOSTS="api.example.test",
+            DATABASE_URL="postgresql://test:test@db.example.test/platesync",
         )
         self.assertEqual(valid.returncode, 0, valid.stderr)
-        self.assertEqual(valid.stdout.strip(), "django.db.backends.sqlite3")
+        self.assertEqual(valid.stdout.splitlines()[0], "django.db.backends.postgresql")
 
         legacy_secret = self.run_settings_import(
             DEBUG="false",
             RASHAM_SECRET_KEY="l" * 32,
             ALLOWED_HOSTS="api.example.test",
+            DATABASE_URL="postgresql://test:test@db.example.test/platesync",
         )
         self.assertEqual(legacy_secret.returncode, 0, legacy_secret.stderr)
-        self.assertEqual(legacy_secret.stdout.strip(), "django.db.backends.sqlite3")
+        self.assertEqual(legacy_secret.stdout.splitlines()[0], "django.db.backends.postgresql")
 
-    def test_database_url_cannot_override_sqlite(self):
+    def test_production_requires_database_url(self):
+        result = self.run_settings_import(
+            DEBUG="false",
+            PLATESYNC_SECRET_KEY="s" * 32,
+            ALLOWED_HOSTS="api.example.test",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Set DATABASE_URL to Supabase PostgreSQL", result.stderr)
+
+    def test_development_defaults_to_sqlite(self):
+        result = self.run_settings_import(DEBUG="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[0], "django.db.backends.sqlite3")
+
+    def test_database_url_selects_postgresql_and_defaults_to_ssl(self):
         result = self.run_settings_import(
             DEBUG="true",
-            DATABASE_URL="postgresql://test:test@localhost/platesync",
+            DATABASE_URL="postgresql://test:secret@db.example.test:6543/platesync",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "django.db.backends.sqlite3")
+        self.assertEqual(
+            result.stdout.splitlines(),
+            ["django.db.backends.postgresql", "require"],
+        )
+
+    def test_database_url_rejects_non_postgresql_schemes(self):
+        result = self.run_settings_import(DEBUG="true", DATABASE_URL="sqlite:///tmp/app.db")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("DATABASE_URL must use the postgres or postgresql scheme", result.stderr)
 
 
 class PasswordResetSecurityTests(TransactionTestCase):
@@ -343,13 +369,12 @@ class DashboardMealMenuTests(TransactionTestCase):
         MealPlan.objects.create(
             member=self.member,
             date=self.tomorrow,
-            breakfast=1,
             lunch=1,
             dinner=0,
-            count=2,
+            count=1,
         )
 
-    def test_assigned_manager_can_set_menu_and_dashboard_lists_three_days(self):
+    def test_assigned_manager_can_set_menu_and_dashboard_lists_tomorrow(self):
         response = self.client.get(
             f"/api/menu/{self.tomorrow.isoformat()}",
             headers=self.member_headers,
@@ -358,7 +383,6 @@ class DashboardMealMenuTests(TransactionTestCase):
         self.assertFalse(response.json()["can_edit"])
 
         payload = {
-            "breakfast": "Oatmeal and banana",
             "lunch": "Rice, lentil soup, and chicken curry",
             "dinner": "Vegetable khichuri",
         }
@@ -382,78 +406,35 @@ class DashboardMealMenuTests(TransactionTestCase):
 
         response = self.client.get("/api/dashboard", headers=self.admin_headers)
         self.assertEqual(response.status_code, 200, response.text)
-        upcoming = response.json()["upcoming_menus"]
-        self.assertEqual(len(upcoming), 3)
-        self.assertEqual(upcoming[0]["date"], self.tomorrow.isoformat())
-        self.assertEqual(upcoming[0]["breakfast"], payload["breakfast"])
-        self.assertEqual(upcoming[0]["lunch"], payload["lunch"])
-        self.assertEqual(upcoming[0]["dinner"], payload["dinner"])
-        self.assertEqual(upcoming[1]["lunch"], "")
+        tomorrow_menu = response.json()["tomorrow_menu"]
+        self.assertEqual(tomorrow_menu["lunch"], payload["lunch"])
+        self.assertEqual(tomorrow_menu["dinner"], payload["dinner"])
         self.assertEqual(response.json()["plan"]["meal_counts"], {
-            "breakfast": 1,
             "lunch": 1,
             "dinner": 0,
         })
 
     def test_member_plan_changes_update_dashboard_expected_meals(self):
-        before_cutoff = api.meal_cutoffs(self.tomorrow)["breakfast"] - dt.timedelta(seconds=1)
+        before_cutoff = api.meal_cutoffs(self.tomorrow)["lunch"] - dt.timedelta(seconds=1)
         with patch("api.main.timezone.localtime", return_value=before_cutoff):
             response = self.client.put(
                 f"/api/my-plan/{self.tomorrow.isoformat()}",
                 headers=self.member_headers,
-                json={"breakfast": 0, "lunch": 4, "dinner": 2},
+                json={"lunch": 4, "dinner": 2},
             )
         self.assertEqual(response.status_code, 200, response.text)
         plan = MealPlan.objects.get(member=self.member, date=self.tomorrow)
-        self.assertEqual((plan.breakfast, plan.lunch, plan.dinner, plan.count), (0, 4, 2, 6))
+        self.assertEqual((plan.lunch, plan.dinner, plan.count), (4, 2, 6))
 
         response = self.client.get("/api/dashboard", headers=self.member_headers)
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["plan"]["meal_counts"], {
-            "breakfast": 0,
             "lunch": 4,
             "dinner": 2,
         })
 
-    def test_regular_member_cutoffs_are_10_pm_previous_night_and_3_pm_meal_day(self):
+    def test_regular_member_cutoffs_are_3_pm_meal_day(self):
         timezone_instance = timezone.get_current_timezone()
-        breakfast_cutoff = timezone.make_aware(
-            dt.datetime.combine(self.tomorrow - dt.timedelta(days=1), dt.time(22)),
-            timezone_instance,
-        )
-        before_cutoff = breakfast_cutoff - dt.timedelta(seconds=1)
-
-        with patch("api.main.timezone.localtime", return_value=before_cutoff):
-            response = self.client.put(
-                f"/api/my-plan/{self.tomorrow.isoformat()}",
-                headers=self.member_headers,
-                json={"breakfast": 2, "lunch": 3, "dinner": 4},
-            )
-        self.assertEqual(response.status_code, 200, response.text)
-
-        with patch("api.main.timezone.localtime", return_value=breakfast_cutoff):
-            response = self.client.get(
-                f"/api/my-plan/{self.tomorrow.isoformat()}",
-                headers=self.member_headers,
-            )
-            self.assertEqual(response.json()["editable"], {
-                "breakfast": False,
-                "lunch": True,
-                "dinner": True,
-            })
-            response = self.client.put(
-                f"/api/my-plan/{self.tomorrow.isoformat()}",
-                headers=self.member_headers,
-                json={"breakfast": 3, "lunch": 3, "dinner": 4},
-            )
-            self.assertEqual(response.status_code, 403)
-            response = self.client.put(
-                f"/api/my-plan/{self.tomorrow.isoformat()}",
-                headers=self.member_headers,
-                json={"breakfast": 2, "lunch": 5, "dinner": 4},
-            )
-        self.assertEqual(response.status_code, 200, response.text)
-
         lunch_dinner_cutoff = timezone.make_aware(
             dt.datetime.combine(self.tomorrow, dt.time(15)),
             timezone_instance,
@@ -465,14 +446,13 @@ class DashboardMealMenuTests(TransactionTestCase):
                 headers=self.member_headers,
             )
             self.assertEqual(response.json()["editable"], {
-                "breakfast": False,
                 "lunch": True,
                 "dinner": True,
             })
             response = self.client.put(
                 f"/api/my-plan/{self.tomorrow.isoformat()}",
                 headers=self.member_headers,
-                json={"breakfast": 2, "lunch": 6, "dinner": 7},
+                json={"lunch": 6, "dinner": 7},
             )
         self.assertEqual(response.status_code, 200, response.text)
 
@@ -482,23 +462,22 @@ class DashboardMealMenuTests(TransactionTestCase):
                 headers=self.member_headers,
             )
             self.assertEqual(response.json()["editable"], {
-                "breakfast": False,
                 "lunch": False,
                 "dinner": False,
             })
             response = self.client.put(
                 f"/api/my-plan/{self.tomorrow.isoformat()}",
                 headers=self.member_headers,
-                json={"breakfast": 2, "lunch": 6, "dinner": 8},
+                json={"lunch": 6, "dinner": 8},
             )
         self.assertEqual(response.status_code, 403)
 
     def test_member_meal_quantities_must_be_integers_between_zero_and_twenty(self):
-        before_cutoff = api.meal_cutoffs(self.tomorrow)["breakfast"] - dt.timedelta(seconds=1)
+        before_cutoff = api.meal_cutoffs(self.tomorrow)["lunch"] - dt.timedelta(seconds=1)
         invalid_payloads = (
-            {"breakfast": 21, "lunch": 0, "dinner": 0},
-            {"breakfast": 1.5, "lunch": 0, "dinner": 0},
-            {"breakfast": -1, "lunch": 0, "dinner": 0},
+            {"lunch": 21, "dinner": 0},
+            {"lunch": 1.5, "dinner": 0},
+            {"lunch": -1, "dinner": 0},
         )
         with patch("api.main.timezone.localtime", return_value=before_cutoff):
             for payload in invalid_payloads:
@@ -523,7 +502,7 @@ class DashboardMealMenuTests(TransactionTestCase):
             response = self.client.put(
                 f"/api/my-plan/{self.tomorrow.isoformat()}",
                 headers=self.member_headers,
-                json={"breakfast": 3, "lunch": 4, "dinner": 5},
+                json={"lunch": 4, "dinner": 5},
             )
             self.assertEqual(response.status_code, 200, response.text)
 
@@ -532,7 +511,6 @@ class DashboardMealMenuTests(TransactionTestCase):
                 headers=self.member_headers,
                 json={"entries": [{
                     "member_id": other_member.id,
-                    "breakfast": 1,
                     "lunch": 2,
                     "dinner": 3,
                 }]},
@@ -544,7 +522,6 @@ class DashboardMealMenuTests(TransactionTestCase):
                 headers=self.admin_headers,
                 json={"entries": [{
                     "member_id": self.member.id,
-                    "breakfast": 0,
                     "lunch": 0,
                     "dinner": 0,
                 }]},
@@ -655,6 +632,15 @@ class GlobalManagerPermissionTests(TransactionTestCase):
         )
         self.assertEqual(response.status_code, 200, response.text)
 
+        response = self.client.patch(
+            f"/api/members/{manager_added_member_id}",
+            headers=self.manager_headers,
+            json={"name": "Updated Member", "phone": "01700000000"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        updated_member = Member.objects.get(id=manager_added_member_id)
+        self.assertEqual((updated_member.name, updated_member.phone), ("Updated Member", "01700000000"))
+
         response = self.client.post(
             "/api/admin/reset",
             headers=self.manager_headers,
@@ -672,6 +658,13 @@ class GlobalManagerPermissionTests(TransactionTestCase):
             "/api/members",
             headers=self.regular_headers,
             json={"name": "Unauthorized Member", "phone": ""},
+        )
+        self.assertEqual(response.status_code, 403)
+
+        response = self.client.patch(
+            f"/api/members/{manager_added_member_id}",
+            headers=self.regular_headers,
+            json={"name": "Unauthorized Update", "phone": ""},
         )
         self.assertEqual(response.status_code, 403)
 

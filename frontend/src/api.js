@@ -1,4 +1,4 @@
-const API_BASE_URL = "/api";
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "/api").replace(/\/$/, "");
 
 export async function api(path, { method = "GET", body } = {}) {
   const token = localStorage.getItem("token");
@@ -8,7 +8,7 @@ export async function api(path, { method = "GET", body } = {}) {
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!res.headers.get("content-type")?.includes("json")) {
-    const err = new Error(`The server returned a non-JSON response (HTTP ${res.status}). Check that the local backend is running.`);
+    const err = new Error(`The API returned a non-JSON response (HTTP ${res.status}). Check that the API service is running.`);
     err.status = res.status;
     throw err;
   }

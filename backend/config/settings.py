@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from urllib.parse import parse_qs, unquote, urlsplit
 from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -51,13 +52,40 @@ TEMPLATES = [{
         "django.contrib.auth.context_processors.auth",
         "django.contrib.messages.context_processors.messages"]},
 }]
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.sqlite3",
-        "NAME": BASE_DIR / "db.sqlite3",
-        "OPTIONS": {"timeout": 20},
+database_url = os.environ.get("DATABASE_URL")
+if database_url:
+    try:
+        parsed_database_url = urlsplit(database_url)
+        if parsed_database_url.scheme not in {"postgres", "postgresql"}:
+            raise ValueError("DATABASE_URL must use the postgres or postgresql scheme.")
+        if not parsed_database_url.hostname or not parsed_database_url.path.strip("/"):
+            raise ValueError("DATABASE_URL must include a host and database name.")
+        database_port = parsed_database_url.port
+    except ValueError as exc:
+        raise ImproperlyConfigured(f"Invalid DATABASE_URL: {exc}") from exc
+
+    database_query = parse_qs(parsed_database_url.query)
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": unquote(parsed_database_url.path.lstrip("/")),
+            "USER": unquote(parsed_database_url.username or ""),
+            "PASSWORD": unquote(parsed_database_url.password or ""),
+            "HOST": parsed_database_url.hostname,
+            "PORT": database_port or "",
+            "OPTIONS": {"sslmode": database_query.get("sslmode", ["require"])[0]},
+        }
     }
-}
+else:
+    if not DEBUG:
+        raise ImproperlyConfigured("Set DATABASE_URL to Supabase PostgreSQL before running in production.")
+    DATABASES = {
+        "default": {
+            "ENGINE": "django.db.backends.sqlite3",
+            "NAME": BASE_DIR / "db.sqlite3",
+            "OPTIONS": {"timeout": 20},
+        }
+    }
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 TIME_ZONE = "Asia/Dhaka"
 USE_TZ = True

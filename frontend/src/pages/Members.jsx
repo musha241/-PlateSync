@@ -34,6 +34,8 @@ export default function Members() {
   const [credentials, setCredentials] = useState([]);
   const [managerId, setManagerId] = useState("");
   const [saving, setSaving] = useState(false);
+  const [editingId, setEditingId] = useState(null);
+  const [editF, setEditF] = useState({ name: "", phone: "" });
   const canEdit = user.is_admin || user.is_manager;
 
   const loadMembers = async () => {
@@ -103,6 +105,26 @@ export default function Members() {
     }
   };
 
+  const startEdit = (member) => {
+    setEditingId(member.id);
+    setEditF({ name: member.name, phone: member.phone || "" });
+    setMsg("");
+  };
+
+  const saveEdit = async (member) => {
+    setSaving(true);
+    try {
+      await api(`/members/${member.id}`, { method: "PATCH", body: editF });
+      setEditingId(null);
+      setMsg("");
+      await loadMembers();
+    } catch (error) {
+      setMsg(error.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const assignManager = async (event) => {
     event.preventDefault();
     setSaving(true);
@@ -155,12 +177,20 @@ export default function Members() {
             <table><thead><tr><th>Name</th><th>Phone</th><th>Joined</th><th>Login ID</th><th>Role</th>{canEdit && <th />}</tr></thead>
               <tbody>{list.map((member) => (
                 <tr key={member.id}>
-                  <td>{member.name}</td>
-                  <td>{member.phone || "–"}</td>
+                  <td>{editingId === member.id
+                    ? <input aria-label={`Name for ${member.name}`} value={editF.name} onChange={(event) => setEditF({ ...editF, name: event.target.value })} />
+                    : member.name}</td>
+                  <td>{editingId === member.id
+                    ? <input aria-label={`Phone for ${member.name}`} value={editF.phone} onChange={(event) => setEditF({ ...editF, phone: event.target.value })} />
+                    : member.phone || "–"}</td>
                   <td>{member.joined}</td>
                   <td>{member.account_active ? <code>{member.login_id}</code> : member.has_account ? "Login disabled" : "No login"}</td>
                   <td>{member.is_global_manager ? "App manager" : "Member"}</td>
                   {canEdit && <td className="r member-actions">
+                    {editingId === member.id ? <>
+                      <button type="button" className="link" disabled={saving} onClick={() => saveEdit(member)}>Save</button>
+                      <button type="button" className="link" disabled={saving} onClick={() => setEditingId(null)}>Cancel</button>
+                    </> : <button type="button" className="link" disabled={saving} onClick={() => startEdit(member)}>Edit</button>}
                     {member.account_active && <button type="button" className="member-reset-btn" aria-label={`Reset password for ${member.name}`} title="Generate a new temporary password" disabled={saving} onClick={() => resetPassword(member)}>
                       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                         <circle cx="7.5" cy="15.5" r="5.5" />
